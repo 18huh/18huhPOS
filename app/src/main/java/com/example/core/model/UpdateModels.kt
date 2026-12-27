@@ -37,10 +37,36 @@ data class UpdateRelease(
     val sha256: String = "",
 
     @SerializedName(value = "freeze", alternate = ["is_frozen", "frozen"])
-    val freeze: Boolean = false
+    val freeze: Boolean = false,
+
+    @SerializedName(value = "releaseArea", alternate = ["release_area", "area"])
+    val releaseArea: String = "PRIMARY",
+
+    @SerializedName(value = "regionTag", alternate = ["region_tag", "region", "csc", "nv_tag"])
+    val regionTag: String = "",
+
+    @SerializedName(value = "branchTag", alternate = ["branch_tag", "oem_branch"])
+    val branchTag: String = "",
+
+    @SerializedName(value = "owner", alternate = ["release_owner", "maintainer"])
+    val owner: String = "",
+
+    @SerializedName(value = "approver", alternate = ["approved_by"])
+    val approver: String = "",
+
+    @SerializedName(value = "rolloutNotes", alternate = ["rollout_notes", "approval_notes"])
+    val rolloutNotes: String = "",
+
+    @SerializedName(value = "isArchived", alternate = ["is_archived", "archived"])
+    val isArchived: Boolean = false
 ) {
     val downloadUrl: String get() = zipUrl
     val isValid: Boolean get() = versionCode > 0 && (version.isNotBlank() || zipUrl.isNotBlank())
+    val normalizedArea: String get() = when (releaseArea.trim().uppercase()) {
+        "REGIONAL", "VARIANT", "COUNTRY" -> "REGIONAL"
+        "HOTFIX", "PATCH", "ROLLBACK", "ARCHIVE" -> "HOTFIX"
+        else -> "PRIMARY"
+    }
 }
 
 class UpdateReleaseDeserializer : JsonDeserializer<UpdateRelease> {
@@ -109,6 +135,13 @@ class UpdateReleaseDeserializer : JsonDeserializer<UpdateRelease> {
         val channel = getFirstString("channel", "release_channel", "track").ifBlank { "stable" }
         val sha256 = getFirstString("sha256", "checksum", "hash", "sha_256")
         val freeze = getBoolean("freeze", "is_frozen", "frozen")
+        val releaseArea = getFirstString("releaseArea", "release_area", "area").ifBlank { "PRIMARY" }
+        val regionTag = getFirstString("regionTag", "region_tag", "region", "csc", "nv_tag")
+        val branchTag = getFirstString("branchTag", "branch_tag", "oem_branch")
+        val owner = getFirstString("owner", "release_owner", "maintainer")
+        val approver = getFirstString("approver", "approved_by")
+        val rolloutNotes = getFirstString("rolloutNotes", "rollout_notes", "approval_notes")
+        val isArchived = getBoolean("isArchived", "is_archived", "archived")
 
         return UpdateRelease(
             version = version,
@@ -119,7 +152,14 @@ class UpdateReleaseDeserializer : JsonDeserializer<UpdateRelease> {
             changelog = changelog,
             channel = channel,
             sha256 = sha256,
-            freeze = freeze
+            freeze = freeze,
+            releaseArea = releaseArea,
+            regionTag = regionTag,
+            branchTag = branchTag,
+            owner = owner,
+            approver = approver,
+            rolloutNotes = rolloutNotes,
+            isArchived = isArchived
         )
     }
 }
@@ -198,6 +238,59 @@ enum class SystemUpdateStatus {
 
 @Keep
 enum class ReleaseChannel(val displayName: String, val tag: String) {
-    STABLE("Stable Channel", "stable"),
-    BETA("Beta Channel", "beta")
+    STABLE("Stable", "stable"),
+    BETA("Beta", "beta"),
+    CANARY("Canary / Test", "canary")
 }
+
+@Keep
+enum class SyncState(val label: String) {
+    SYNCED("Synced"),
+    CHECKING("Checking"),
+    OFFLINE("Offline"),
+    FALLBACK("Fallback"),
+    ERROR("Error")
+}
+
+@Keep
+data class DeviceFirmwareInfo(
+    val model: String,
+    val manufacturer: String,
+    val buildId: String,
+    val androidVersion: String,
+    val securityPatch: String,
+    val branchTag: String,
+    val regionTag: String
+) {
+    companion object {
+        fun fromSystemBuild(buildVersion: String): DeviceFirmwareInfo {
+            val model = try { android.os.Build.MODEL.ifBlank { "PowerOS Device" } } catch (_: Throwable) { "PowerOS Device" }
+            val mfg = try { android.os.Build.MANUFACTURER.ifBlank { "OEM" } } catch (_: Throwable) { "OEM" }
+            val display = try { android.os.Build.DISPLAY.ifBlank { buildVersion } } catch (_: Throwable) { buildVersion }
+            val release = try { android.os.Build.VERSION.RELEASE.ifBlank { "14" } } catch (_: Throwable) { "14" }
+            val patch = try { android.os.Build.VERSION.SECURITY_PATCH.ifBlank { "Standard" } } catch (_: Throwable) { "Standard" }
+            // Zero hardcoded region/branch tags: keep empty until selected from the live registry or entered by user
+            return DeviceFirmwareInfo(
+                model = model,
+                manufacturer = mfg,
+                buildId = display,
+                androidVersion = release,
+                securityPatch = patch,
+                branchTag = "",
+                regionTag = ""
+            )
+        }
+    }
+}
+
+@Keep
+data class SupportQuery(
+    val id: String,
+    val title: String,
+    val category: String,
+    val details: String,
+    val deviceBuild: String,
+    val status: String, // Open, Investigating, Scheduled, Resolved
+    val createdDate: String,
+    val responseNote: String = ""
+)

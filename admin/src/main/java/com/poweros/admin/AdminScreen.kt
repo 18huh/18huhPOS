@@ -1,207 +1,477 @@
 package com.poweros.admin
 
+import android.content.BroadcastReceiver
 import android.content.Context
-import androidx.compose.foundation.layout.*
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.poweros.admin.architecture.AdminOfflineEngines
+import com.poweros.admin.architecture.AdminRepoSeedLoader
+import com.poweros.admin.architecture.AuditLogEntry
+import com.poweros.admin.architecture.DeviceProfile
+import com.poweros.admin.architecture.QueryItemV2
+import com.poweros.admin.architecture.QueryStatusV2
+import com.poweros.admin.architecture.RolloutPolicyRules
+import com.poweros.admin.ui.AdminAmbientBackground
 import com.poweros.admin.ui.AdminAnnounceTab
-import com.poweros.admin.ui.AdminColors
-import com.poweros.admin.ui.AdminDeployTab
 import com.poweros.admin.ui.AdminDevToolsTab
+import com.poweros.admin.ui.AdminDevicesTab
+import com.poweros.admin.ui.AdminPoliciesTab
+import com.poweros.admin.ui.AdminQueriesTab
+import com.poweros.admin.ui.AdminReleaseStudioTab
 import com.poweros.admin.ui.AdminReleasesTab
+import com.poweros.admin.ui.DeveloperPortalBadge
+import com.poweros.admin.ui.LocalAdminGlass
+import com.poweros.admin.ui.StatusPill
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class AdminDestination(val label: String) {
-    DEPLOY("Deploy"),
-    RELEASES("Releases"),
-    ANNOUNCE("Announce"),
-    DEV("Dev Tools")
+    STUDIO("Studio"),
+    DEVICES("Devices"),
+    POLICIES("Policies"),
+    QUERIES("Queries"),
+    DEV("Dev Ops")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdminScreen(
-    publisher: ReleasePublisher = remember { ReleasePublisher() }
+    publisher: ReleasePublisher = remember { ReleasePublisher() },
+    isDarkTheme: Boolean = true,
+    onToggleTheme: () -> Unit = {}
 ) {
+    val g = LocalAdminGlass.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("poweros_admin_prefs", Context.MODE_PRIVATE) }
+    val gson = remember { Gson() }
 
-    var repo by remember { mutableStateOf(prefs.getString("key_github_repo", ReleasePublisher.DEFAULT_REPO).orEmpty().ifBlank { ReleasePublisher.DEFAULT_REPO }) }
+    val initialRepo = remember {
+        val saved = prefs.getString("key_github_repo", ReleasePublisher.DEFAULT_REPO).orEmpty()
+        if (saved.isBlank() || ReleasePublisher.isLegacyRepo(saved)) {
+            prefs.edit().putString("key_github_repo", ReleasePublisher.DEFAULT_REPO).apply()
+            ReleasePublisher.DEFAULT_REPO
+        } else saved
+    }
+    var repo by remember { mutableStateOf(initialRepo) }
     var branch by remember { mutableStateOf(prefs.getString("key_github_branch", ReleasePublisher.DEFAULT_BRANCH).orEmpty().ifBlank { ReleasePublisher.DEFAULT_BRANCH }) }
     var manifestPath by remember { mutableStateOf(prefs.getString("key_manifest_path", ReleasePublisher.UPDATER_JSON_PATH).orEmpty().ifBlank { ReleasePublisher.UPDATER_JSON_PATH }) }
     var githubToken by remember { mutableStateOf(prefs.getString("key_github_token", "").orEmpty()) }
+    var activeRole by remember {
+        val saved = prefs.getString("key_team_role", TeamRole.RELEASE_LEAD.name)
+        mutableStateOf(TeamRole.entries.firstOrNull { it.name == saved } ?: TeamRole.RELEASE_LEAD)
+    }
+    var roleMenuExpanded by remember { mutableStateOf(false) }
+    var showAnnounceOverlay by remember { mutableStateOf(false) }
+    var showReleasesOverlay by remember { mutableStateOf(false) }
 
-    var activeTab by remember { mutableStateOf(AdminDestination.DEPLOY) }
+    // 100% dynamic persisted registry, policies & queries (zero hardcoded devices or regions)
+    var devices by remember {
+        val raw = prefs.getString("key_devices_v3_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson<List<DeviceProfile>>(raw, object : TypeToken<List<DeviceProfile>>() {}.type) else null
+        }.getOrNull()
+        mutableStateOf(parsed ?: AdminRepoSeedLoader.loadDevices(context))
+    }
+    var policy by remember {
+        val raw = prefs.getString("key_policies_v3_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson(raw, RolloutPolicyRules::class.java) else null
+        }.getOrNull()
+        mutableStateOf(parsed ?: AdminRepoSeedLoader.loadPolicies(context))
+    }
+    val modularReleases = remember(devices) { AdminRepoSeedLoader.loadReleases(context, devices) }
+
+    var queriesV2 by remember {
+        val raw = prefs.getString("key_queries_v3_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson<List<QueryItemV2>>(raw, object : TypeToken<List<QueryItemV2>>() {}.type) else null
+        }.getOrNull()
+        mutableStateOf(parsed ?: AdminRepoSeedLoader.loadQueries(context))
+    }
+    var auditTrail by remember { mutableStateOf<List<AuditLogEntry>>(emptyList()) }
+
+    fun persistDevices(updated: List<DeviceProfile>) {
+        devices = updated
+        runCatching { prefs.edit().putString("key_devices_v3_json", gson.toJson(updated)).apply() }
+    }
+
+    fun persistPolicy(updated: RolloutPolicyRules) {
+        policy = updated
+        runCatching { prefs.edit().putString("key_policies_v3_json", gson.toJson(updated)).apply() }
+    }
+
+    fun persistQueries(updated: List<QueryItemV2>) {
+        queriesV2 = updated
+        runCatching { prefs.edit().putString("key_queries_v3_json", gson.toJson(updated)).apply() }
+    }
+
+    val latestQueries by rememberUpdatedState(queriesV2)
+    val latestReleases by rememberUpdatedState(modularReleases)
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != "com.poweros.admin.ACTION_SUPPORT_QUERY") return
+                val id = intent.getStringExtra("extra_id").orEmpty().trim().take(64)
+                val title = intent.getStringExtra("extra_title").orEmpty().trim().take(200)
+                if (id.isBlank() || title.isBlank()) return
+                val region = intent.getStringExtra("extra_region").orEmpty().trim().take(64)
+                val subRegion = intent.getStringExtra("extra_sub_region").orEmpty().trim().take(64)
+                val incoming = QueryItemV2(
+                    queryId = id,
+                    title = title,
+                    details = intent.getStringExtra("extra_details").orEmpty().trim().take(2000),
+                    deviceId = intent.getStringExtra("extra_device_id").orEmpty().trim().take(120),
+                    variantId = intent.getStringExtra("extra_variant_id").orEmpty().trim().take(120),
+                    regionPath = listOf(region, subRegion).filter { it.isNotBlank() },
+                    regionTag = region,
+                    subRegionTag = subRegion,
+                    regionalRom = intent.getStringExtra("extra_regional_rom").orEmpty().trim().take(120),
+                    branchTag = intent.getStringExtra("extra_branch").orEmpty().trim().take(120),
+                    buildString = intent.getStringExtra("extra_device_build").orEmpty().trim().take(120),
+                    channel = intent.getStringExtra("extra_channel").orEmpty().trim().take(64),
+                    status = QueryStatusV2.NEW.key,
+                    createdAt = intent.getStringExtra("extra_date").orEmpty().trim().take(64)
+                )
+                val tri = AdminOfflineEngines.triageQuery(incoming, latestReleases)
+                persistQueries(
+                    listOf(
+                        incoming.copy(
+                            severity = tri.predictedSeverity,
+                            assignedTeam = tri.suggestedTeam,
+                            tags = tri.suggestedTags,
+                            linkedReleaseId = tri.matchedReleaseId
+                        )
+                    ) + latestQueries.filterNot { it.queryId == id }
+                )
+            }
+        }
+        val filter = IntentFilter("com.poweros.admin.ACTION_SUPPORT_QUERY")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    var activeTab by remember { mutableStateOf(AdminDestination.STUDIO) }
     var manifest by remember { mutableStateOf(UpdaterManifest()) }
     var rawJson by remember { mutableStateOf(publisher.generateCleanSampleManifest(repo)) }
     var isLoadingManifest by remember { mutableStateOf(false) }
     var manifestError by remember { mutableStateOf<String?>(null) }
+    var syncStatusLabel by remember { mutableStateOf("CHECKING") }
 
     fun loadManifest() {
         scope.launch {
             isLoadingManifest = true
+            syncStatusLabel = "CHECKING"
             manifestError = null
             when (val res = publisher.fetchManifest(repo, githubToken.ifBlank { null }, branch, manifestPath)) {
                 is ApiOpResult.Success -> {
                     manifest = res.data.first
                     rawJson = res.data.second
+                    syncStatusLabel = "SYNCED"
                 }
                 is ApiOpResult.Error -> {
                     manifestError = res.message
+                    syncStatusLabel = if (res.httpCode == 0) "OFFLINE" else "ERROR"
                 }
             }
             isLoadingManifest = false
         }
     }
 
-    LaunchedEffect(repo, branch, manifestPath) {
-        loadManifest()
+    LaunchedEffect(repo, branch, manifestPath) { loadManifest() }
+
+    BackHandler(enabled = showAnnounceOverlay || showReleasesOverlay) {
+        showAnnounceOverlay = false
+        showReleasesOverlay = false
     }
 
-    Scaffold(
-        containerColor = AdminColors.Obsidian,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Power OS Admin",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = AdminColors.TextPrimary
-                        )
-                        Text(
-                            text = "$repo • $branch/$manifestPath",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AdminColors.Indigo
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { loadManifest() },
-                        enabled = !isLoadingManifest,
-                        modifier = Modifier.testTag("admin_topbar_refresh")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh Manifest",
-                            tint = AdminColors.Indigo
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = AdminColors.SurfaceDark
+    AdminAmbientBackground {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            DeveloperPortalBadge(size = 36.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = when {
+                                        showAnnounceOverlay -> "Fleet Announcements"
+                                        showReleasesOverlay -> "Published Releases"
+                                        else -> "PowerOS Dev Mode"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = g.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$repo • $branch",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = g.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showReleasesOverlay = !showReleasesOverlay; showAnnounceOverlay = false }) {
+                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Published Releases", tint = if (showReleasesOverlay) g.teal else g.primary)
+                        }
+                        IconButton(onClick = { showAnnounceOverlay = !showAnnounceOverlay; showReleasesOverlay = false }) {
+                            Icon(Icons.Default.Notifications, contentDescription = "Fleet Announcements", tint = if (showAnnounceOverlay) g.teal else g.primary)
+                        }
+                        IconButton(onClick = onToggleTheme, modifier = Modifier.testTag("admin_theme_toggle_button")) {
+                            Text(if (isDarkTheme) "☀" else "☾", style = MaterialTheme.typography.titleMedium, color = g.primary)
+                        }
+                        IconButton(onClick = { loadManifest() }, enabled = !isLoadingManifest) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Manifest", tint = g.primary)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = g.barSurface)
                 )
-            )
-        },
-        bottomBar = {
-            NavigationBar(
-                containerColor = AdminColors.SurfaceDark,
-                tonalElevation = 4.dp
-            ) {
-                AdminDestination.entries.forEach { dest ->
-                    val icon = when (dest) {
-                        AdminDestination.DEPLOY -> Icons.Default.Send
-                        AdminDestination.RELEASES -> Icons.Default.List
-                        AdminDestination.ANNOUNCE -> Icons.Default.Notifications
-                        AdminDestination.DEV -> Icons.Default.Build
-                    }
-                    NavigationBarItem(
-                        selected = activeTab == dest,
-                        onClick = { activeTab = dest },
-                        icon = { Icon(icon, contentDescription = dest.label) },
-                        label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("admin_nav_${dest.name.lowercase()}"),
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = AdminColors.Indigo,
-                            selectedTextColor = AdminColors.Indigo,
-                            indicatorColor = AdminColors.IndigoSoft,
-                            unselectedIconColor = AdminColors.TextMuted,
-                            unselectedTextColor = AdminColors.TextMuted
-                        )
-                    )
-                }
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (activeTab) {
-                AdminDestination.DEPLOY -> AdminDeployTab(
-                    publisher = publisher,
-                    repo = repo,
-                    branch = branch,
-                    manifestPath = manifestPath,
-                    token = githubToken,
-                    currentManifest = manifest,
-                    onRefreshManifest = { loadManifest() },
-                    onPublished = { success ->
-                        if (success.updatedManifestJson.isNotBlank()) {
-                            rawJson = success.updatedManifestJson
+            },
+            bottomBar = {
+                if (!showAnnounceOverlay && !showReleasesOverlay) {
+                    NavigationBar(containerColor = g.barSurface, windowInsets = WindowInsets.navigationBars) {
+                        AdminDestination.entries.forEach { dest ->
+                            val icon = when (dest) {
+                                AdminDestination.STUDIO -> Icons.AutoMirrored.Filled.Send
+                                AdminDestination.DEVICES -> Icons.Default.Phone
+                                AdminDestination.POLICIES -> Icons.Default.Lock
+                                AdminDestination.QUERIES -> Icons.Default.Info
+                                AdminDestination.DEV -> Icons.Default.Build
+                            }
+                            NavigationBarItem(
+                                selected = activeTab == dest,
+                                onClick = { activeTab = dest },
+                                icon = { Icon(icon, contentDescription = dest.label) },
+                                label = { Text(dest.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                modifier = Modifier.testTag("admin_nav_${dest.name.lowercase()}"),
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = g.primary,
+                                    selectedTextColor = g.primary,
+                                    indicatorColor = g.primarySoft,
+                                    unselectedIconColor = g.textMuted,
+                                    unselectedTextColor = g.textMuted
+                                )
+                            )
                         }
                     }
-                )
-                AdminDestination.RELEASES -> AdminReleasesTab(
-                    publisher = publisher,
-                    repo = repo,
-                    branch = branch,
-                    manifestPath = manifestPath,
-                    token = githubToken,
-                    manifest = manifest,
-                    isLoading = isLoadingManifest,
-                    errorMessage = manifestError,
-                    onRefresh = { loadManifest() },
-                    onManifestUpdated = { updated -> manifest = updated }
-                )
-                AdminDestination.ANNOUNCE -> AdminAnnounceTab(
-                    publisher = publisher,
-                    repo = repo,
-                    branch = branch,
-                    manifestPath = manifestPath,
-                    token = githubToken,
-                    currentAnnouncement = manifest.announcement,
-                    onManifestUpdated = { updated -> manifest = updated }
-                )
-                AdminDestination.DEV -> AdminDevToolsTab(
-                    publisher = publisher,
-                    repo = repo,
-                    branch = branch,
-                    manifestPath = manifestPath,
-                    token = githubToken,
-                    rawManifestJson = rawJson,
-                    manifest = manifest,
-                    onConfigSaved = { newRepo, newBranch, newPath, newToken ->
-                        repo = newRepo
-                        branch = newBranch
-                        manifestPath = newPath
-                        githubToken = newToken
-                        prefs.edit()
-                            .putString("key_github_repo", newRepo)
-                            .putString("key_github_branch", newBranch)
-                            .putString("key_manifest_path", newPath)
-                            .putString("key_github_token", newToken)
-                            .apply()
-                    },
-                    onManifestUpdated = { updated, newRaw ->
-                        manifest = updated
-                        rawJson = newRaw
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(modifier = Modifier.fillMaxSize().widthIn(max = 860.dp)) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("TEAM:", style = MaterialTheme.typography.labelSmall, color = g.textMuted)
+                        Box {
+                            TextButton(onClick = { roleMenuExpanded = true }) {
+                                Text(activeRole.label, color = g.primary)
+                            }
+                            DropdownMenu(expanded = roleMenuExpanded, onDismissRequest = { roleMenuExpanded = false }) {
+                                TeamRole.entries.forEach { role ->
+                                    DropdownMenuItem(text = { Text(role.label) }, onClick = {
+                                        activeRole = role
+                                        roleMenuExpanded = false
+                                        prefs.edit().putString("key_team_role", role.name).apply()
+                                    })
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        val (pf, pb) = when (syncStatusLabel) {
+                            "SYNCED" -> g.success to g.successSoft
+                            "CHECKING" -> g.primary to g.primarySoft
+                            else -> g.warning to g.warningSoft
+                        }
+                        StatusPill(syncStatusLabel, pf, pb)
                     }
-                )
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        when {
+                            showAnnounceOverlay -> AdminAnnounceTab(
+                                publisher = publisher,
+                                repo = repo,
+                                branch = branch,
+                                manifestPath = manifestPath,
+                                token = githubToken,
+                                currentAnnouncement = manifest.announcement,
+                                onManifestUpdated = { updated -> manifest = updated }
+                            )
+                            showReleasesOverlay -> AdminReleasesTab(
+                                publisher = publisher,
+                                repo = repo,
+                                branch = branch,
+                                manifestPath = manifestPath,
+                                token = githubToken,
+                                manifest = manifest,
+                                isLoading = isLoadingManifest,
+                                errorMessage = manifestError,
+                                onRefresh = { loadManifest() },
+                                onManifestUpdated = { updated -> manifest = updated }
+                            )
+                            else -> when (activeTab) {
+                                AdminDestination.STUDIO -> AdminReleaseStudioTab(
+                                    publisher = publisher,
+                                    repo = repo,
+                                    branch = branch,
+                                    manifestPath = manifestPath,
+                                    token = githubToken,
+                                    devices = devices.filter { !it.isArchived },
+                                    queriesV2 = queriesV2,
+                                    policy = policy,
+                                    activeRole = activeRole,
+                                    auditTrail = auditTrail,
+                                    onAuditEvent = { entry -> auditTrail = listOf(entry) + auditTrail },
+                                    onPublished = { success ->
+                                        if (success.updatedManifestJson.isNotBlank()) rawJson = success.updatedManifestJson
+                                        loadManifest()
+                                    }
+                                )
+                                AdminDestination.DEVICES -> AdminDevicesTab(
+                                    devices = devices,
+                                    configurableChannels = policy.configurableChannels,
+                                    onSaveDevice = { dev ->
+                                        persistDevices(devices.filterNot { it.deviceId == dev.deviceId } + dev)
+                                        auditTrail = listOf(
+                                            AuditLogEntry(
+                                                SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()),
+                                                activeRole.label,
+                                                "DEVICE_SAVE",
+                                                "devices/${dev.brand}/${dev.modelSlug}.json",
+                                                "Saved ${dev.displayName}"
+                                            )
+                                        ) + auditTrail
+                                    },
+                                    onToggleArchive = { id ->
+                                        persistDevices(devices.map { if (it.deviceId == id) it.copy(isArchived = !it.isArchived) else it })
+                                    }
+                                )
+                                AdminDestination.POLICIES -> AdminPoliciesTab(
+                                    policy = policy,
+                                    onSavePolicy = { updated ->
+                                        persistPolicy(updated)
+                                        auditTrail = listOf(
+                                            AuditLogEntry(
+                                                SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()),
+                                                activeRole.label,
+                                                "POLICY_SAVE",
+                                                "policies/rollout-rules.json",
+                                                "${updated.scopedPolicies.size} scoped rules"
+                                            )
+                                        ) + auditTrail
+                                    }
+                                )
+                                AdminDestination.QUERIES -> AdminQueriesTab(
+                                    queries = queriesV2,
+                                    devices = devices,
+                                    releases = modularReleases,
+                                    policy = policy,
+                                    activeRole = activeRole,
+                                    onAddQuery = { q -> persistQueries(listOf(q) + queriesV2) },
+                                    onUpdateQuery = { u -> persistQueries(queriesV2.map { if (it.queryId == u.queryId) u else it }) }
+                                )
+                                AdminDestination.DEV -> AdminDevToolsTab(
+                                    publisher = publisher,
+                                    repo = repo,
+                                    branch = branch,
+                                    manifestPath = manifestPath,
+                                    token = githubToken,
+                                    rawManifestJson = rawJson,
+                                    manifest = manifest,
+                                    syncStatusLabel = syncStatusLabel,
+                                    onConfigSaved = { newRepo, newBranch, newPath, newToken ->
+                                        repo = newRepo
+                                        branch = newBranch
+                                        manifestPath = newPath
+                                        githubToken = newToken
+                                        prefs.edit()
+                                            .putString("key_github_repo", newRepo)
+                                            .putString("key_github_branch", newBranch)
+                                            .putString("key_manifest_path", newPath)
+                                            .putString("key_github_token", newToken)
+                                            .apply()
+                                    },
+                                    onManifestUpdated = { updated, newRaw ->
+                                        manifest = updated
+                                        rawJson = newRaw
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

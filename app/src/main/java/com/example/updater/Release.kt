@@ -30,7 +30,28 @@ data class Release(
     val changelog: String = "",
 
     @SerializedName("freeze")
-    val freeze: Boolean = false
+    val freeze: Boolean = false,
+
+    @SerializedName("releaseArea")
+    val releaseArea: String = "PRIMARY",
+
+    @SerializedName("regionTag")
+    val regionTag: String = "",
+
+    @SerializedName("branchTag")
+    val branchTag: String = "",
+
+    @SerializedName("owner")
+    val owner: String = "",
+
+    @SerializedName("approver")
+    val approver: String = "",
+
+    @SerializedName("rolloutNotes")
+    val rolloutNotes: String = "",
+
+    @SerializedName("isArchived")
+    val isArchived: Boolean = false
 )
 
 @Keep

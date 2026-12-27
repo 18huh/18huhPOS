@@ -67,7 +67,7 @@ class PowerOsUpdaterTest {
         assertTrue(state.isInitialized)
         assertTrue(state.renderPipelineActive)
         assertTrue(state.hardwareAccelerated)
-        assertEquals("Power OS Updater", state.appName)
+        assertEquals("PowerOS-Updater", state.appName)
         assertEquals("2.1.0-RELEASE", state.versionName)
         assertEquals(210, state.versionCode)
 
@@ -88,7 +88,7 @@ class PowerOsUpdaterTest {
                 "versionCode": 220,
                 "releaseDate": "2026-09-15",
                 "size": "25 MB",
-                "zipUrl": "https://github.com/aara3936/PowerOS-OTA/releases/download/v2.2.0/update.zip",
+                "zipUrl": "https://github.com/18huh/18huhPOS/releases/download/v2.2.0/update.zip",
                 "changelog": "Power OS 2.2.0"
               }
             }
@@ -98,7 +98,7 @@ class PowerOsUpdaterTest {
         org.junit.Assert.assertNotNull(release)
         assertEquals("2.2.0-RELEASE", release?.version)
         assertEquals(220, release?.versionCode)
-        assertEquals("https://github.com/aara3936/PowerOS-OTA/releases/download/v2.2.0/update.zip", release?.zipUrl)
+        assertEquals("https://github.com/18huh/18huhPOS/releases/download/v2.2.0/update.zip", release?.zipUrl)
         assertTrue(release!!.versionCode > com.example.core.engine.OtaEngine.CURRENT_VERSION_CODE)
     }
 
@@ -142,7 +142,7 @@ class PowerOsUpdaterTest {
                   "versionCode": 210,
                   "releaseDate": "2026-09-13",
                   "size": "15 MB",
-                  "zipUrl": "https://github.com/aara3936/PowerOS-OTA/releases/download/v2.1.0/PowerOS_v2.1.0.zip",
+                  "zipUrl": "https://github.com/18huh/18huhPOS/releases/download/v2.1.0/PowerOS_v2.1.0.zip",
                   "changelog": "Stable"
                 },
                 "beta": {
@@ -150,7 +150,7 @@ class PowerOsUpdaterTest {
                   "versionCode": 220,
                   "releaseDate": "2026-09-15",
                   "size": "16 MB",
-                  "zipUrl": "https://github.com/aara3936/PowerOS-OTA/releases/download/v2.2.0/PowerOS_v2.2.0-RELEASE.zip",
+                  "zipUrl": "https://github.com/18huh/18huhPOS/releases/download/v2.2.0/PowerOS_v2.2.0-RELEASE.zip",
                   "changelog": "Beta Preview"
                 }
               }
@@ -181,7 +181,7 @@ class PowerOsUpdaterTest {
               "version_code": 230,
               "release_date": "2026-09-20",
               "size": "30 MB",
-              "zip_url": "https://github.com/aara3936/PowerOS-OTA/releases/download/v2.3.0/update.zip",
+              "zip_url": "https://github.com/18huh/18huhPOS/releases/download/v2.3.0/update.zip",
               "changelog": "Power OS 2.3.0"
             }
         """.trimIndent()
@@ -190,7 +190,7 @@ class PowerOsUpdaterTest {
         org.junit.Assert.assertNotNull(release)
         assertEquals("2.3.0-RELEASE", release?.version)
         assertEquals(230, release?.versionCode)
-        assertEquals("https://github.com/aara3936/PowerOS-OTA/releases/download/v2.3.0/update.zip", release?.zipUrl)
+        assertEquals("https://github.com/18huh/18huhPOS/releases/download/v2.3.0/update.zip", release?.zipUrl)
         assertTrue(repo.isUpdateAvailable(release!!))
     }
 

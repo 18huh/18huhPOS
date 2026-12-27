@@ -9,7 +9,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
+import com.example.core.persistence.OtaStateStore
 import com.example.core.receiver.OtaSyncReceiver
 import com.example.updater.ui.PowerOsPortalScreen
 import com.example.updater.ui.PowerOsUserTheme
@@ -24,12 +30,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
+        val initialDark = OtaStateStore.isDarkThemeEnabled(applicationContext, defaultValue = true)
 
-        // Dynamic registration for instant inter-app sync with Power OS Admin
+        // Dynamic registration for instant inter-app sync with PowerOS Dev Portal
         val syncFilter = IntentFilter(OtaSyncReceiver.ACTION_OTA_SYNC)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(syncReceiver, syncFilter, Context.RECEIVER_EXPORTED)
@@ -44,14 +47,32 @@ class MainActivity : ComponentActivity() {
         viewModel.updateLifecycleState("Created")
 
         setContent {
-            PowerOsUserTheme {
-                PowerOsPortalScreen(viewModel = viewModel)
+            var isDarkTheme by remember { mutableStateOf(initialDark) }
+
+            LaunchedEffect(isDarkTheme) {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !isDarkTheme
+                    isAppearanceLightNavigationBars = !isDarkTheme
+                }
+            }
+
+            PowerOsUserTheme(darkTheme = isDarkTheme) {
+                PowerOsPortalScreen(
+                    viewModel = viewModel,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = {
+                        val next = !isDarkTheme
+                        isDarkTheme = next
+                        OtaStateStore.saveDarkThemeEnabled(applicationContext, next)
+                    }
+                )
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
+        viewModel.refreshSupportQueries(applicationContext)
         viewModel.updateLifecycleState("Resumed")
     }
 

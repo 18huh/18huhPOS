@@ -4,10 +4,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.example.core.engine.OtaEngine
 import com.example.core.model.AppEngineState
+import com.example.core.model.OtaGson
 import com.example.core.model.ReleaseChannel
+import com.example.core.model.SupportQuery
 import com.example.core.model.SystemAnnouncement
 import com.example.core.model.SystemUpdateStatus
 import com.example.core.model.UpdateRelease
+import com.google.gson.reflect.TypeToken
 
 object OtaStateStore {
     private const val PREFS_NAME = "power_os_ota_state_prefs"
@@ -36,6 +39,15 @@ object OtaStateStore {
     private const val KEY_ANN_TITLE = "key_ann_title"
     private const val KEY_ANN_DATE = "key_ann_date"
     private const val KEY_ANN_MSG = "key_ann_msg"
+    private const val KEY_SUPPORT_QUERIES = "key_support_queries_json"
+    private const val KEY_DARK_THEME = "key_dark_theme_enabled"
+    private const val KEY_VER_AREA = "key_rel_ver_area"
+    private const val KEY_VER_REGION = "key_rel_ver_region"
+    private const val KEY_VER_BRANCH = "key_rel_ver_branch"
+    private const val KEY_VER_OWNER = "key_rel_ver_owner"
+    private const val KEY_VER_ARCHIVED = "key_rel_ver_archived"
+    private const val KEY_SELECTED_DEVICE_ID = "key_selected_device_id_v2"
+    private const val KEY_OPTED_IN_CHANNELS = "key_opted_in_channels_v2"
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -64,6 +76,11 @@ object OtaStateStore {
                 putString(KEY_VER_CHANGELOG, release.changelog)
                 putString(KEY_VER_SHA256, release.sha256)
                 putBoolean(KEY_VER_FREEZE, release.freeze)
+                putString(KEY_VER_AREA, release.releaseArea)
+                putString(KEY_VER_REGION, release.regionTag)
+                putString(KEY_VER_BRANCH, release.branchTag)
+                putString(KEY_VER_OWNER, release.owner)
+                putBoolean(KEY_VER_ARCHIVED, release.isArchived)
             }
 
             val ann = state.announcement
@@ -91,8 +108,16 @@ object OtaStateStore {
         val wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false)
         val autoCheck = prefs.getBoolean(KEY_AUTO_CHECK, true)
         val interval = prefs.getInt(KEY_INTERVAL, 15)
-        val customUrl = prefs.getString(KEY_CUSTOM_MANIFEST_URL, "").orEmpty()
-        val customRepo = prefs.getString(KEY_CUSTOM_REPO, OtaEngine.DEFAULT_REPO_FULL).orEmpty()
+        val rawCustomUrl = prefs.getString(KEY_CUSTOM_MANIFEST_URL, "").orEmpty()
+        val customUrl = if (OtaEngine.isLegacyUrl(rawCustomUrl)) "" else rawCustomUrl
+        val rawCustomRepo = prefs.getString(KEY_CUSTOM_REPO, OtaEngine.DEFAULT_REPO_FULL).orEmpty()
+        val customRepo = if (rawCustomRepo.isBlank() || OtaEngine.isLegacyRepo(rawCustomRepo)) OtaEngine.DEFAULT_REPO_FULL else rawCustomRepo
+        if (customUrl != rawCustomUrl || customRepo != rawCustomRepo) {
+            prefs.edit()
+                .putString(KEY_CUSTOM_REPO, customRepo)
+                .putString(KEY_CUSTOM_MANIFEST_URL, customUrl)
+                .apply()
+        }
         val lastChecked = prefs.getLong(KEY_LAST_CHECKED_MS, 0L)
 
         val relVersion = prefs.getString(KEY_VER_NAME, null)
@@ -106,7 +131,12 @@ object OtaStateStore {
                 changelog = prefs.getString(KEY_VER_CHANGELOG, "").orEmpty(),
                 channel = channel.tag,
                 sha256 = prefs.getString(KEY_VER_SHA256, "").orEmpty(),
-                freeze = prefs.getBoolean(KEY_VER_FREEZE, false)
+                freeze = prefs.getBoolean(KEY_VER_FREEZE, false),
+                releaseArea = prefs.getString(KEY_VER_AREA, "PRIMARY").orEmpty().ifBlank { "PRIMARY" },
+                regionTag = prefs.getString(KEY_VER_REGION, "").orEmpty(),
+                branchTag = prefs.getString(KEY_VER_BRANCH, "").orEmpty(),
+                owner = prefs.getString(KEY_VER_OWNER, "").orEmpty(),
+                isArchived = prefs.getBoolean(KEY_VER_ARCHIVED, false)
             )
         } else null
 
@@ -131,7 +161,8 @@ object OtaStateStore {
             customRepo = customRepo.ifBlank { OtaEngine.DEFAULT_REPO_FULL },
             lastCheckedMs = lastChecked,
             latestRelease = release,
-            announcement = announcement
+            announcement = announcement,
+            supportQueries = loadSupportQueries(context)
         )
     }
 
@@ -149,13 +180,13 @@ object OtaStateStore {
     }
 
     fun getCustomManifestUrl(context: Context): String {
-        return getPrefs(context).getString(KEY_CUSTOM_MANIFEST_URL, "").orEmpty()
+        val raw = getPrefs(context).getString(KEY_CUSTOM_MANIFEST_URL, "").orEmpty()
+        return if (OtaEngine.isLegacyUrl(raw)) "" else raw
     }
 
     fun getCustomRepo(context: Context): String {
-        return getPrefs(context).getString(KEY_CUSTOM_REPO, OtaEngine.DEFAULT_REPO_FULL)
-            .orEmpty()
-            .ifBlank { OtaEngine.DEFAULT_REPO_FULL }
+        val raw = getPrefs(context).getString(KEY_CUSTOM_REPO, OtaEngine.DEFAULT_REPO_FULL).orEmpty()
+        return if (raw.isBlank() || OtaEngine.isLegacyRepo(raw)) OtaEngine.DEFAULT_REPO_FULL else raw
     }
 
     fun saveManifestOverrides(context: Context, repo: String, manifestUrl: String) {
@@ -196,7 +227,12 @@ object OtaStateStore {
             putString(KEY_VER_CHANGELOG, release.changelog)
             putString(KEY_VER_SHA256, release.sha256)
             putBoolean(KEY_VER_FREEZE, release.freeze)
-            if (release.versionCode > OtaEngine.CURRENT_VERSION_CODE && !release.freeze) {
+            putString(KEY_VER_AREA, release.releaseArea)
+            putString(KEY_VER_REGION, release.regionTag)
+            putString(KEY_VER_BRANCH, release.branchTag)
+            putString(KEY_VER_OWNER, release.owner)
+            putBoolean(KEY_VER_ARCHIVED, release.isArchived)
+            if (release.versionCode > OtaEngine.CURRENT_VERSION_CODE && !release.freeze && !release.isArchived) {
                 putString(KEY_STATUS, SystemUpdateStatus.UPDATE_AVAILABLE.name)
             }
             apply()
@@ -212,5 +248,47 @@ object OtaStateStore {
             putString(KEY_STATUS, SystemUpdateStatus.READY_TO_INSTALL.name)
             apply()
         }
+    }
+
+    fun loadSupportQueries(context: Context): List<SupportQuery> {
+        val raw = getPrefs(context).getString(KEY_SUPPORT_QUERIES, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val type = object : TypeToken<List<SupportQuery>>() {}.type
+            OtaGson.instance.fromJson<List<SupportQuery>>(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveSupportQueries(context: Context, queries: List<SupportQuery>) {
+        try {
+            val json = OtaGson.instance.toJson(queries)
+            getPrefs(context).edit().putString(KEY_SUPPORT_QUERIES, json).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun isDarkThemeEnabled(context: Context, defaultValue: Boolean = true): Boolean {
+        return getPrefs(context).getBoolean(KEY_DARK_THEME, defaultValue)
+    }
+
+    fun saveDarkThemeEnabled(context: Context, isDark: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_DARK_THEME, isDark).apply()
+    }
+
+    fun getSelectedDeviceId(context: Context): String {
+        return getPrefs(context).getString(KEY_SELECTED_DEVICE_ID, "").orEmpty()
+    }
+
+    fun saveSelectedDeviceId(context: Context, deviceId: String) {
+        getPrefs(context).edit().putString(KEY_SELECTED_DEVICE_ID, deviceId.trim()).apply()
+    }
+
+    fun getOptedInChannels(context: Context): Set<String> {
+        return getPrefs(context).getStringSet(KEY_OPTED_IN_CHANNELS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun saveOptedInChannels(context: Context, channels: Set<String>) {
+        getPrefs(context).edit().putStringSet(KEY_OPTED_IN_CHANNELS, channels.toSet()).apply()
     }
 }

@@ -74,6 +74,7 @@ class ReleasePublisher(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
         .cache(null)
@@ -85,12 +86,33 @@ class ReleasePublisher(
 
     companion object {
         private const val TAG = "ReleasePublisher"
-        const val DEFAULT_REPO = "aara3936/PowerOS-Updater"
+        const val DEFAULT_OWNER = "18huh"
+        const val DEFAULT_REPO_NAME = "18huhPOS"
+        const val DEFAULT_REPO = "$DEFAULT_OWNER/$DEFAULT_REPO_NAME"
         const val DEFAULT_BRANCH = "main"
         const val UPDATER_JSON_PATH = "updater.json"
         const val GITHUB_API_BASE = "https://api.github.com"
         const val GITHUB_RAW_BASE = "https://raw.githubusercontent.com"
+        const val DEFAULT_REPO_URL = "https://github.com/$DEFAULT_REPO"
+        const val DEFAULT_RELEASES_BASE_URL = "$DEFAULT_REPO_URL/releases/"
+        const val DEFAULT_RAW_BASE_MAIN = "$GITHUB_RAW_BASE/$DEFAULT_REPO/$DEFAULT_BRANCH/"
         const val ACTION_OTA_SYNC = "com.poweros.updater.ACTION_OTA_SYNC"
+
+        private val LEGACY_REPOS = setOf("aara3936/PowerOS-Updater", "aara3936/PowerOS-OTA", "[NEW_USERNAME]/18huhPOS")
+
+        fun isLegacyRepo(repo: String): Boolean {
+            val clean = repo.trim().removeSuffix("/")
+            return LEGACY_REPOS.any { it.equals(clean, ignoreCase = true) }
+        }
+
+        fun releasesDownloadBase(repo: String = DEFAULT_REPO): String =
+            "https://github.com/${repo.trim().ifBlank { DEFAULT_REPO }}/releases/download/"
+
+        fun rawManifestUrl(
+            repo: String = DEFAULT_REPO,
+            branch: String = DEFAULT_BRANCH,
+            manifestPath: String = UPDATER_JSON_PATH
+        ): String = "$GITHUB_RAW_BASE/${repo.trim().ifBlank { DEFAULT_REPO }}/${branch.trim().ifBlank { DEFAULT_BRANCH }}/${manifestPath.trim().ifBlank { UPDATER_JSON_PATH }}"
 
         fun formatBytes(bytes: Long): String {
             if (bytes <= 0L) return "Unknown"
@@ -119,6 +141,11 @@ class ReleasePublisher(
                     putExtra("extra_date", release.releaseDate)
                     putExtra("extra_size", release.size)
                     putExtra("extra_freeze", release.freeze)
+                    putExtra("extra_release_area", release.releaseArea)
+                    putExtra("extra_region_tag", release.regionTag)
+                    putExtra("extra_branch_tag", release.branchTag)
+                    putExtra("extra_owner", release.owner)
+                    putExtra("extra_archived", release.isArchived)
                 }
                 context.sendBroadcast(intent)
             } catch (e: Exception) {
@@ -137,6 +164,20 @@ class ReleasePublisher(
                 context.sendBroadcast(intent)
             } catch (e: Exception) {
                 Log.w(TAG, "Local announcement broadcast failed: ${e.message}")
+            }
+        }
+
+        fun sendQueryReplyBroadcast(context: Context, queryId: String, status: String, responseNote: String) {
+            try {
+                val intent = Intent(ACTION_OTA_SYNC).apply {
+                    putExtra("extra_type", "QUERY_REPLY")
+                    putExtra("extra_query_id", queryId)
+                    putExtra("extra_status", status)
+                    putExtra("extra_response_note", responseNote)
+                }
+                context.sendBroadcast(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Query reply broadcast failed: ${e.message}")
             }
         }
     }
@@ -162,13 +203,24 @@ class ReleasePublisher(
         return if (t.startsWith("github_pat_")) "Bearer $t" else "token $t"
     }
 
+    private fun describeHttpError(action: String, code: Int, detail: String): String {
+        return when (code) {
+            401 -> "$action failed (HTTP 401): Invalid or expired GitHub token."
+            403 -> "$action failed (HTTP 403): Forbidden — check token repo write scope or rate limit. $detail".trim()
+            404 -> "$action failed (HTTP 404): Repository, branch, or file not found. $detail".trim()
+            409 -> "$action failed (HTTP 409): File conflict on GitHub — refresh and retry."
+            422 -> "$action failed (HTTP 422): GitHub rejected commit payload (check SHA/branch). $detail".trim()
+            else -> "$action failed (HTTP $code): ${detail.ifBlank { "Request error" }}"
+        }
+    }
+
     /**
      * Validates a download URL (accepts GitHub release assets, or http/https URLs in dev/test mode).
      */
     fun isValidDownloadUrl(url: String, repo: String, allowAnyHttps: Boolean = false): Boolean {
         val clean = url.trim()
         if (clean.isBlank()) return false
-        val expectedPrefix = "https://github.com/$repo/releases/download/"
+        val expectedPrefix = releasesDownloadBase(repo)
         val genericGithubAsset = clean.startsWith("https://github.com/") && clean.contains("/releases/download/")
         if (clean.startsWith(expectedPrefix) || genericGithubAsset) return true
         if (allowAnyHttps && (clean.startsWith("https://") || clean.startsWith("http://"))) return true
@@ -191,7 +243,14 @@ class ReleasePublisher(
         branch: String = DEFAULT_BRANCH,
         manifestPath: String = UPDATER_JSON_PATH,
         freeze: Boolean = false,
-        allowCustomDownloadUrl: Boolean = false
+        allowCustomDownloadUrl: Boolean = false,
+        releaseArea: String = ReleaseArea.PRIMARY.key,
+        regionTag: String = "",
+        branchTag: String = "",
+        owner: String = "",
+        approver: String = "",
+        rolloutNotes: String = "",
+        isArchived: Boolean = false
     ): PublishResult = withContext(Dispatchers.IO) {
         val cleanToken = token.trim()
         if (cleanToken.isBlank()) {
@@ -206,8 +265,8 @@ class ReleasePublisher(
             return@withContext PublishResult.Error("Version code must be a positive integer (e.g. 460).")
         }
         val cleanChannel = channel.trim().lowercase()
-        if (cleanChannel != "stable" && cleanChannel != "beta") {
-            return@withContext PublishResult.Error("Channel must be either 'stable' or 'beta'.")
+        if (cleanChannel != "stable" && cleanChannel != "beta" && cleanChannel != "canary") {
+            return@withContext PublishResult.Error("Channel must be 'stable', 'beta', or 'canary'.")
         }
 
         val cleanSha = sha256.trim().lowercase()
@@ -218,7 +277,7 @@ class ReleasePublisher(
         val cleanUrl = downloadUrl.trim().replace("\\/", "/")
         if (!isValidDownloadUrl(cleanUrl, repo, allowAnyHttps = allowCustomDownloadUrl)) {
             return@withContext PublishResult.Error(
-                "Invalid Download URL. Must point to a GitHub release asset:\nhttps://github.com/$repo/releases/download/v$cleanVersion/PowerOS_v$cleanVersion.zip"
+                "Invalid Download URL. Must point to a GitHub release asset:\n${releasesDownloadBase(repo)}v$cleanVersion/PowerOS_v$cleanVersion.zip"
             )
         }
 
@@ -246,8 +305,15 @@ class ReleasePublisher(
             size = size.trim().ifBlank { "30 MB" },
             downloadUrl = cleanUrl,
             sha256 = cleanSha,
-            changelog = changelog.trim().ifBlank { "Power OS $cleanVersion ($cleanChannel) update." },
-            freeze = freeze
+            changelog = changelog.trim().ifBlank { "PowerOS $cleanVersion ($cleanChannel) update." },
+            freeze = freeze,
+            releaseArea = ReleaseArea.fromKey(releaseArea).key,
+            regionTag = regionTag.trim(),
+            branchTag = branchTag.trim(),
+            owner = owner.trim(),
+            approver = approver.trim(),
+            rolloutNotes = rolloutNotes.trim(),
+            isArchived = isArchived
         )
 
         val updatedReleases = (currentManifest.releases + newRelease)
@@ -422,13 +488,21 @@ class ReleasePublisher(
             }
         }
 
-        val rawUrl = "$rawBaseUrl/$repo/$branch/$manifestPath?t=${System.currentTimeMillis()}&rand=${(1000..9999).random()}"
+        val cleanRepo = repo.trim().ifBlank { DEFAULT_REPO }
+        val cleanBranch = branch.trim().ifBlank { DEFAULT_BRANCH }
+        val cleanPath = manifestPath.trim().ifBlank { UPDATER_JSON_PATH }
+
+        val rawUrl = "$rawBaseUrl/$cleanRepo/$cleanBranch/$cleanPath?t=${System.currentTimeMillis()}&rand=${(1000..9999).random()}"
         val start = System.currentTimeMillis()
-        val requestBuilder = Request.Builder()
-            .url(rawUrl)
-            .cacheControl(CacheControl.FORCE_NETWORK)
-            .header("Cache-Control", "no-cache, no-store, must-revalidate")
-            .header("User-Agent", "PowerOS-Admin")
+        val requestBuilder = try {
+            Request.Builder()
+                .url(rawUrl)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                .header("User-Agent", "PowerOS-Admin")
+        } catch (e: IllegalArgumentException) {
+            return@withContext ApiOpResult.Error("Malformed manifest URL: $rawUrl")
+        }
         if (!token.isNullOrBlank()) {
             requestBuilder.header("Authorization", authHeaderValue(token))
         }
@@ -437,11 +511,11 @@ class ReleasePublisher(
                 val latency = System.currentTimeMillis() - start
                 if (!response.isSuccessful) {
                     logApi("GET", rawUrl, response.code, latency, "Raw fetch failed")
-                    return@withContext ApiOpResult.Error("HTTP ${response.code}: ${response.message}", response.code)
+                    return@withContext ApiOpResult.Error(describeHttpError("Raw fetch", response.code, response.message), response.code)
                 }
                 val body = response.body?.string().orEmpty()
                 val manifest = gson.fromJson(body, UpdaterManifest::class.java) ?: UpdaterManifest()
-                logApi("GET", "$repo/$manifestPath", response.code, latency, "${manifest.releases.size} releases")
+                logApi("GET", "$cleanRepo/$cleanPath", response.code, latency, "${manifest.releases.size} releases")
                 ApiOpResult.Success(manifest to body, "Loaded via GitHub Raw")
             }
         } catch (e: Exception) {
@@ -514,11 +588,14 @@ class ReleasePublisher(
         branch: String = DEFAULT_BRANCH,
         manifestPath: String = UPDATER_JSON_PATH
     ): ApiOpResult<RepoHealthResult> = withContext(Dispatchers.IO) {
+        val cleanRepo = repo.trim().ifBlank { DEFAULT_REPO }
+        val cleanBranch = branch.trim().ifBlank { DEFAULT_BRANCH }
+        val cleanPath = manifestPath.trim().ifBlank { UPDATER_JSON_PATH }
         val cleanToken = token.trim()
         val start = System.currentTimeMillis()
         try {
             val repoReq = Request.Builder()
-                .url("$apiBaseUrl/repos/$repo")
+                .url("$apiBaseUrl/repos/$cleanRepo")
                 .header("Accept", "application/vnd.github.v3+json")
                 .header("User-Agent", "PowerOS-Admin")
                 .apply {
@@ -527,7 +604,7 @@ class ReleasePublisher(
                 .build()
 
             var isPrivate = false
-            var defaultBranch = branch
+            var defaultBranch = cleanBranch
             var canPush = false
             var remaining = -1
             var limit = -1
@@ -536,13 +613,13 @@ class ReleasePublisher(
                 val latency = System.currentTimeMillis() - start
                 remaining = resp.header("X-RateLimit-Remaining")?.toIntOrNull() ?: -1
                 limit = resp.header("X-RateLimit-Limit")?.toIntOrNull() ?: -1
-                logApi("GET", "/repos/$repo", resp.code, latency, "Rate $remaining/$limit")
+                logApi("GET", "/repos/$cleanRepo", resp.code, latency, "Rate $remaining/$limit")
                 if (!resp.isSuccessful) {
-                    return@withContext ApiOpResult.Error("Repo check failed: HTTP ${resp.code} ${resp.message}", resp.code)
+                    return@withContext ApiOpResult.Error(describeHttpError("Repo check", resp.code, resp.message), resp.code)
                 }
                 val obj = gson.fromJson(resp.body?.string().orEmpty(), JsonObject::class.java)
                 isPrivate = obj?.get("private")?.asBoolean ?: false
-                defaultBranch = obj?.get("default_branch")?.asString ?: branch
+                defaultBranch = obj?.get("default_branch")?.asString ?: cleanBranch
                 canPush = obj?.getAsJsonObject("permissions")?.get("push")?.asBoolean ?: false
             }
 
@@ -590,8 +667,8 @@ class ReleasePublisher(
         val seenKeys = mutableSetOf<String>()
         manifest.releases.forEachIndexed { idx, rel ->
             val label = "Release #${idx + 1} (${rel.version.ifBlank { "unnamed" }})"
-            if (rel.channel.lowercase() !in listOf("stable", "beta")) {
-                issues.add(ManifestValidationIssue("ERROR", "$label has invalid channel '${rel.channel}' (expected stable/beta)."))
+            if (rel.channel.lowercase() !in listOf("stable", "beta", "canary")) {
+                issues.add(ManifestValidationIssue("ERROR", "$label has invalid channel '${rel.channel}' (expected stable/beta/canary)."))
             }
             if (rel.version.isBlank()) {
                 issues.add(ManifestValidationIssue("ERROR", "$label is missing version string."))
@@ -617,6 +694,9 @@ class ReleasePublisher(
             if (rel.freeze) {
                 issues.add(ManifestValidationIssue("WARN", "$label is FROZEN (hidden from user updates)."))
             }
+            if (rel.isArchived) {
+                issues.add(ManifestValidationIssue("WARN", "$label is ARCHIVED (retained for rollback/history)."))
+            }
         }
         if (manifest.announcement == null) {
             issues.add(ManifestValidationIssue("WARN", "No announcement section present."))
@@ -626,6 +706,7 @@ class ReleasePublisher(
 
     fun generateCleanSampleManifest(repo: String = DEFAULT_REPO): String {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val base = releasesDownloadBase(repo)
         val sample = UpdaterManifest(
             releases = listOf(
                 Release(
@@ -634,9 +715,14 @@ class ReleasePublisher(
                     versionCode = 440,
                     releaseDate = today,
                     size = "28 MB",
-                    downloadUrl = "https://github.com/$repo/releases/download/v4.4.0/PowerOS_v4.4.0.zip",
+                    downloadUrl = "${base}v4.4.0/PowerOS_v4.4.0.zip",
                     sha256 = "4b5d84c6c9a3bfd3f66904c102a99d08e1ec26a8d6e32d66023cf878bb28a011",
-                    changelog = "Power OS 4.4.0 Stable:\n• Initial stable release\n• Automatic download resume and SHA-256 verification"
+                    changelog = "PowerOS 4.4.0 Core Stable:\n• Official primary OS release\n• Automatic download resume and SHA-256 verification",
+                    releaseArea = "PRIMARY",
+                    branchTag = "",
+                    owner = "Release Lead",
+                    approver = "Fleet Ops",
+                    rolloutNotes = "100% fleet rollout verified"
                 ),
                 Release(
                     channel = "beta",
@@ -644,15 +730,35 @@ class ReleasePublisher(
                     versionCode = 450,
                     releaseDate = today,
                     size = "29 MB",
-                    downloadUrl = "https://github.com/$repo/releases/download/v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
+                    downloadUrl = "${base}v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
                     sha256 = "a69f78326a1112b4e2f893f41ff72d0012bc0b9856f74a0c8411d3311f92e859",
-                    changelog = "Power OS 4.5.0-BETA:\n• Fleet security enhancements\n• Performance improvements"
+                    changelog = "PowerOS 4.5.0-BETA Regional Preview:\n• Configurable regional branch build\n• Performance improvements",
+                    releaseArea = "REGIONAL",
+                    regionTag = "",
+                    branchTag = "",
+                    owner = "QA Engineer",
+                    rolloutNotes = "Opt-in regional testers"
+                ),
+                Release(
+                    channel = "canary",
+                    version = "4.5.1-HOTFIX",
+                    versionCode = 451,
+                    releaseDate = today,
+                    size = "14 MB",
+                    downloadUrl = "${base}v4.5.1-HOTFIX/PowerOS_v4.5.1-HOTFIX.zip",
+                    sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                    changelog = "PowerOS 4.5.1 Hotfix:\n• Urgent sync retry hardening\n• Safe rollback metadata retained",
+                    releaseArea = "HOTFIX",
+                    branchTag = "",
+                    owner = "Release Lead",
+                    rolloutNotes = "Emergency patch verification build",
+                    isArchived = false
                 )
             ),
             announcement = Announcement(
-                title = "Power OS Fleet Update",
+                title = "PowerOS Fleet Update",
                 date = today,
-                message = "Power OS 4.4.0 Stable is now rolling out. Beta testers can preview 4.5.0-BETA."
+                message = "PowerOS 4.4.0 Stable is now live on 18huh/18huhPOS. Beta & Canary builds are available across segregated release areas."
             )
         )
         return gson.toJson(sample)
@@ -684,7 +790,7 @@ class ReleasePublisher(
                     return Triple(UpdaterManifest(), "", null)
                 }
                 if (!response.isSuccessful) {
-                    val err = "Failed to fetch $manifestPath: HTTP ${response.code} ${response.message}"
+                    val err = describeHttpError("Fetch $manifestPath", response.code, response.message)
                     logApi("GET", "/contents/$manifestPath", response.code, latency, err)
                     return Triple(UpdaterManifest(), "", err)
                 }
@@ -764,7 +870,7 @@ class ReleasePublisher(
                     val errDetail = try {
                         gson.fromJson(body, JsonObject::class.java)?.get("message")?.asString ?: body
                     } catch (_: Exception) { body }
-                    val msg = "GitHub commit failed (HTTP ${putResponse.code}): $errDetail"
+                    val msg = describeHttpError("GitHub commit", putResponse.code, errDetail)
                     logApi("PUT", "/contents/$manifestPath", putResponse.code, latency, errDetail.take(60))
                     ApiOpResult.Error(msg, putResponse.code)
                 }

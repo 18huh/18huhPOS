@@ -1,16 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="admin_app_name">Power OS Admin</string>
-    <string name="admin_header_title">Admin Console</string>
-    <string name="admin_subtitle">OTA Release &amp; Announcement Dispatcher</string>
+    <string name="admin_app_name">PowerOS Dev Portal</string>
+    <string name="admin_header_title">Developer Portal</string>
+    <string name="admin_subtitle">Software Upgrade Team • 18huhPOS Operations</string>
     <string name="label_announcement_title">Announcement Title</string>
     <string name="label_announcement_message">Announcement Body</string>
     <string name="label_active_channel">Target Release Channel</string>
-    <string name="label_release_version">Release Version (e.g. 2.2.0-BETA)</string>
-    <string name="label_release_code">Version Code (e.g. 220)</string>
-    <string name="label_zip_url">Binary Payload Zip URL</string>
-    <string name="btn_broadcast_announcement">Push Announcement</string>
-    <string name="btn_trigger_ota_update">Deploy OTA Release</string>
+    <string name="label_release_version">Release Version (e.g. 4.6.0)</string>
+    <string name="label_release_code">Version Code (e.g. 460)</string>
+    <string name="label_zip_url">GitHub Release Asset URL</string>
+    <string name="btn_broadcast_announcement">Publish Announcement</string>
+    <string name="btn_trigger_ota_update">Publish Release</string>
     <string name="label_github_repo">GitHub Repository (owner/repo)</string>
     <string name="label_github_token">GitHub Personal Access Token (PAT)</string>
-    <string name="hint_github_token">ghp_... (repo scope)</string>
+    <string name="hint_github_token">ghp_... or github_pat_...</string>
 </resources>

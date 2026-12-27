@@ -15,8 +15,10 @@ import okio.ByteString.Companion.decodeBase64
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+import com.example.core.engine.OtaEngine
+
 /**
- * Checks for OTA updates from PowerOS-Updater repository on GitHub.
+ * Checks for OTA updates from the centralized Power OS repository on GitHub (18huhPOS).
  * Uses aggressive cache-busting, automatic fallback from GitHub Raw -> GitHub Contents API
  * (eliminating CDN staleness so newly published Admin updates appear immediately),
  * freeze filtering, deduplication, and rich diagnostic metadata.
@@ -25,6 +27,9 @@ class UpdateChecker(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .cache(null)
         .build(),
     private val gson: Gson = Gson()
@@ -32,9 +37,15 @@ class UpdateChecker(
 
     companion object {
         private const val TAG = "UpdateChecker"
-        const val DEFAULT_REPO = "aara3936/PowerOS-Updater"
-        const val UPDATER_JSON_URL = "https://raw.githubusercontent.com/$DEFAULT_REPO/main/updater.json"
-        const val GITHUB_API_URL = "https://api.github.com/repos/$DEFAULT_REPO/contents/updater.json?ref=main"
+        const val DEFAULT_OWNER = OtaEngine.DEFAULT_GITHUB_OWNER
+        const val DEFAULT_REPO_NAME = OtaEngine.DEFAULT_GITHUB_REPO
+        const val DEFAULT_BRANCH = OtaEngine.DEFAULT_GITHUB_BRANCH
+        const val DEFAULT_REPO = OtaEngine.DEFAULT_REPO_FULL
+        const val DEFAULT_REPO_URL = OtaEngine.DEFAULT_REPO_URL
+        const val RELEASES_BASE_URL = OtaEngine.DEFAULT_RELEASES_BASE_URL
+        const val RAW_BASE_URL = OtaEngine.DEFAULT_GITHUB_RAW_BASE_URL
+        const val UPDATER_JSON_URL = OtaEngine.DEFAULT_GITHUB_RAW_URL
+        const val GITHUB_API_URL = OtaEngine.DEFAULT_GITHUB_API_URL
     }
 
     private fun logInfo(msg: String) {
@@ -81,13 +92,19 @@ class UpdateChecker(
 
         for (source in sources) {
             val cacheBustingUrl = appendCacheBuster(source.url)
-            val requestBuilder = Request.Builder()
-                .url(cacheBustingUrl)
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .header("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
-                .header("Pragma", "no-cache")
-                .header("Expires", "0")
-                .header("User-Agent", "PowerOS-Updater/${BuildConfig.VERSION_NAME}")
+            val requestBuilder = try {
+                Request.Builder()
+                    .url(cacheBustingUrl)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
+                    .header("Pragma", "no-cache")
+                    .header("Expires", "0")
+                    .header("User-Agent", OtaEngine.USER_AGENT)
+            } catch (e: IllegalArgumentException) {
+                lastError = "Malformed URL (${source.label}): ${source.url}"
+                logError(lastError, e)
+                continue
+            }
 
             if (source.isGithubApi) {
                 requestBuilder.header("Accept", "application/vnd.github.v3+json")
@@ -99,7 +116,13 @@ class UpdateChecker(
                 client.newCall(requestBuilder.build()).execute().use { response ->
                     lastHttpCode = response.code
                     if (!response.isSuccessful) {
-                        lastError = "${source.label} returned HTTP ${response.code}: ${response.message}"
+                        lastError = when (response.code) {
+                            401 -> "${source.label} HTTP 401: Unauthorized"
+                            403 -> "${source.label} HTTP 403: Forbidden or GitHub API rate limit exceeded"
+                            404 -> "${source.label} HTTP 404: updater.json not found on $DEFAULT_BRANCH branch"
+                            429 -> "${source.label} HTTP 429: Too many requests"
+                            else -> "${source.label} returned HTTP ${response.code}: ${response.message}"
+                        }
                         logWarn(lastError)
                         return@use
                     }

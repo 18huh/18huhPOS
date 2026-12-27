@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "3.0",
+  "releaseId": "<release_id>",
+  "deviceId": "<brand_slug>-<model_slug>",
+  "variantId": "<optional_variant_id>",
+  "brand": "<brand_slug>",
+  "modelSlug": "<model_slug>",
+  "version": "<version_string>",
+  "versionCode": 0,
+  "buildString": "<build_string>",
+  "channel": "<channel_id>",
+  "releaseType": "<full|incremental|delta|hotfix|rollback>",
+  "releaseDate": "<YYYY-MM-DD>",
+  "size": "<size_label>",
+  "minFromVersion": "",
+  "minFromVersionCode": 0,
+  "regionPath": [],
+  "regionalRom": "",
+  "rolloutStage": {
+    "mode": "staged",
+    "percentage": 100,
+    "soakHours": 24,
+    "status": "active",
+    "pauseReason": ""
+  },
+  "eligibilityRules": {
+    "allowedRegions": [],
+    "blockedRegions": [],
+    "allowedBranches": [],
+    "requiresOptIn": false,
+    "minBatteryPercent": 35,
+    "minFreeStorageMb": 1024
+  },
+  "checksums": {
+    "sha256": "<64_char_lowercase_hex_sha256>"
+  },
+  "downloadUrls": [
+    "https://github.com/18huh/18huhPOS/releases/download/<tag>/<package_file>"
+  ],
+  "changelog": "<release_notes>",
+  "owner": "<owner_role>",
+  "approver": "<optional_approver>",
+  "deprecation": {
+    "isDeprecated": false,
+    "reason": ""
+  },
+  "isAuthorizedRollback": false
+}

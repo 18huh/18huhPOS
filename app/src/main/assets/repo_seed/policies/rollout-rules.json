@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "3.0",
+  "updatedAt": "",
+  "waveTargets": [1, 5, 25, 50, 100],
+  "defaultSoakHours": {},
+  "prerequisites": {
+    "minBatteryPercent": 35,
+    "minFreeStorageMb": 1024
+  },
+  "blackoutWindows": [],
+  "regionalBlocks": [],
+  "anomalyThresholds": {
+    "maxFailedInstallRatio": 0.05,
+    "maxHighSeverityQueriesPerBuild": 3,
+    "autoPauseOnHashMismatch": true
+  },
+  "emergencyPauseActive": false,
+  "configurableChannels": [],
+  "configurableReleaseTypes": [
+    "full",
+    "incremental",
+    "delta",
+    "hotfix",
+    "rollback"
+  ],
+  "scopedPolicies": []
+}

@@ -1,0 +1,63 @@
+{
+  "schemaVersion": "3.0",
+  "deviceId": "<brand_slug>-<model_slug>",
+  "brand": "<brand_name>",
+  "modelSlug": "<model_slug>",
+  "displayName": "<device_display_name>",
+  "oemSkin": "<oem_or_skin_name>",
+  "codename": "<optional_codename>",
+  "hardwareId": "<optional_platform_id>",
+  "regionModelFormat": "<optional_format_pattern>",
+  "isArchived": false,
+  "supportedChannels": [
+    "<channel_id>"
+  ],
+  "variants": [
+    {
+      "variantId": "<variant_id>",
+      "label": "<variant_label>",
+      "type": "<variant_type>",
+      "platformId": "<optional_platform_id>",
+      "regionHierarchy": [
+        {
+          "id": "<region_id>",
+          "label": "<region_label>",
+          "code": "<region_code>",
+          "levelType": "region",
+          "romTag": "",
+          "rolloutAllowed": true,
+          "holdReason": "",
+          "children": [
+            {
+              "id": "<sub_region_id>",
+              "label": "<sub_region_label>",
+              "code": "<sub_region_code>",
+              "levelType": "sub_region",
+              "romTag": "<optional_regional_rom_tag>",
+              "rolloutAllowed": true,
+              "holdReason": "",
+              "children": []
+            }
+          ]
+        }
+      ],
+      "branches": [
+        {
+          "branchId": "<branch_id>",
+          "displayName": "<branch_display_name>",
+          "aliases": [],
+          "mergedIntoBranchId": "",
+          "archived": false
+        }
+      ],
+      "activeReleasePointers": {
+        "<channel_id>": "releases/<channel_id>/<brand_slug>/<model_slug>-<version>.json"
+      }
+    }
+  ],
+  "rollbackPolicy": {
+    "allowDowngrade": false,
+    "authorizedRollbackIds": [],
+    "requiresUserConsent": true
+  }
+}

@@ -22,7 +22,7 @@ class SystemCoreRepository(
     companion object {
         const val CURRENT_VERSION_CODE = 210
         const val CURRENT_VERSION_NAME = "2.1.0-RELEASE"
-        const val DEFAULT_APP_NAME = "Power OS Updater"
+        const val DEFAULT_APP_NAME = "PowerOS-Updater"
         const val TAG_LOG = "[OTA_CRITICAL_LOG]"
     }
 
@@ -93,20 +93,21 @@ class SystemCoreRepository(
         try {
             val manifest = gson.fromJson(jsonString, ManifestResponse::class.java)
 
-            // 0. Releases array
+            // 0. Releases array (prefer active non-frozen, non-archived releases)
             if (!manifest.releases.isNullOrEmpty()) {
-                val matching = manifest.releases
-                    .filter { it.channel.equals(channel.tag, ignoreCase = true) }
-                    .maxByOrNull { it.versionCode }
-                if (matching != null && matching.isValid) {
+                val channelMatches = manifest.releases
+                    .filter { it.channel.equals(channel.tag, ignoreCase = true) && it.isValid }
+                val matching = channelMatches.filter { !it.freeze && !it.isArchived }.maxByOrNull { it.versionCode }
+                    ?: channelMatches.maxByOrNull { it.versionCode }
+                if (matching != null) {
                     Log.i(TAG_LOG, "Parsed channel '${channel.tag}' from releases array: version=${matching.version}, code=${matching.versionCode}")
-                    return@withContext matching.copy(channel = channel.tag)
+                    return@withContext matching.copy(channel = channel.tag, zipUrl = matching.zipUrl.replace("\\/", "/"))
                 }
             }
 
             // 1. Channel in channels map
             val channelRelease = manifest.channels?.get(channel.tag)
-                ?: manifest.channels?.get(if (channel == ReleaseChannel.STABLE) "stable" else "beta")
+                ?: manifest.channels?.get(channel.tag.lowercase())
             if (channelRelease != null && channelRelease.isValid) {
                 Log.i(TAG_LOG, "Parsed channel '${channel.tag}' from channels map: version=${channelRelease.version}, code=${channelRelease.versionCode}")
                 return@withContext channelRelease.copy(channel = channel.tag)
@@ -180,8 +181,8 @@ class SystemCoreRepository(
     }
 
     fun isUpdateAvailable(release: UpdateRelease, currentVersionCode: Int = CURRENT_VERSION_CODE): Boolean {
-        val isNewer = release.versionCode > currentVersionCode && !release.freeze
-        Log.i(TAG_LOG, "Comparing remote versionCode (${release.versionCode}) vs local ($currentVersionCode): isUpdateAvailable=$isNewer, freeze=${release.freeze}")
+        val isNewer = release.versionCode > currentVersionCode && !release.freeze && !release.isArchived
+        Log.i(TAG_LOG, "Comparing remote versionCode (${release.versionCode}) vs local ($currentVersionCode): isUpdateAvailable=$isNewer, freeze=${release.freeze}, archived=${release.isArchived}")
         return isNewer
     }
 
@@ -262,7 +263,7 @@ class SystemCoreRepository(
                 releaseObj.has("download_url") -> releaseObj.optString("download_url")
                 releaseObj.has("downloadUrl") -> releaseObj.optString("downloadUrl")
                 else -> ""
-            }
+            }.replace("\\/", "/").trim()
 
             val size = releaseObj.optString("size", releaseObj.optString("package_size", ""))
             val changelog = releaseObj.optString("changelog", releaseObj.optString("change_log", releaseObj.optString("description", "")))

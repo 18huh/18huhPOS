@@ -24,6 +24,7 @@ class OtaSyncReceiver : BroadcastReceiver() {
         const val EXTRA_PAYLOAD_JSON = "extra_payload_json"
         const val TYPE_ANNOUNCEMENT = "ANNOUNCEMENT"
         const val TYPE_RELEASE = "RELEASE"
+        const val TYPE_QUERY_REPLY = "QUERY_REPLY"
         private const val TAG = "[OTA_CRITICAL_LOG]"
     }
 
@@ -76,11 +77,24 @@ class OtaSyncReceiver : BroadcastReceiver() {
                     } else {
                         jsonObj.optBoolean("freeze", false)
                     }
-
-                    val channel = if (channelStr.equals("beta", ignoreCase = true)) {
-                        ReleaseChannel.BETA
+                    val releaseArea = intent.getStringExtra("extra_release_area")
+                        ?: jsonObj.optString("releaseArea", "PRIMARY")
+                    val regionTag = intent.getStringExtra("extra_region_tag")
+                        ?: jsonObj.optString("regionTag", "")
+                    val branchTag = intent.getStringExtra("extra_branch_tag")
+                        ?: jsonObj.optString("branchTag", "")
+                    val owner = intent.getStringExtra("extra_owner")
+                        ?: jsonObj.optString("owner", "")
+                    val isArchived = if (intent.hasExtra("extra_archived")) {
+                        intent.getBooleanExtra("extra_archived", false)
                     } else {
-                        ReleaseChannel.STABLE
+                        jsonObj.optBoolean("isArchived", false)
+                    }
+
+                    val channel = when {
+                        channelStr.equals("beta", ignoreCase = true) -> ReleaseChannel.BETA
+                        channelStr.equals("canary", ignoreCase = true) -> ReleaseChannel.CANARY
+                        else -> ReleaseChannel.STABLE
                     }
 
                     val release = UpdateRelease(
@@ -92,17 +106,40 @@ class OtaSyncReceiver : BroadcastReceiver() {
                         changelog = changelog,
                         channel = channel.tag,
                         sha256 = sha256,
-                        freeze = freeze
+                        freeze = freeze,
+                        releaseArea = releaseArea,
+                        regionTag = regionTag,
+                        branchTag = branchTag,
+                        owner = owner,
+                        isArchived = isArchived
                     )
 
                     OtaEngine.setLiveRelease(channel, release)
-                    if (versionCode > OtaEngine.CURRENT_VERSION_CODE && !freeze) {
+                    if (versionCode > OtaEngine.CURRENT_VERSION_CODE && !freeze && !isArchived) {
                         OtaEngine.setStatus(SystemUpdateStatus.UPDATE_AVAILABLE)
-                    } else if (versionCode <= OtaEngine.CURRENT_VERSION_CODE || freeze || changelog.contains("ROLLBACK")) {
+                    } else if (versionCode <= OtaEngine.CURRENT_VERSION_CODE || freeze || isArchived || changelog.contains("ROLLBACK")) {
                         OtaEngine.setStatus(SystemUpdateStatus.UP_TO_DATE)
                     }
                     OtaStateStore.saveLatestRelease(context, release)
-                    Log.i(TAG, "SyncReceiver processed release: ${release.version} ($versionCode, freeze=$freeze)")
+                    Log.i(TAG, "SyncReceiver processed release: ${release.version} ($versionCode, area=$releaseArea, freeze=$freeze)")
+                }
+
+                TYPE_QUERY_REPLY -> {
+                    val queryId = intent.getStringExtra("extra_query_id").orEmpty()
+                    val status = intent.getStringExtra("extra_status").orEmpty()
+                    val note = intent.getStringExtra("extra_response_note").orEmpty()
+                    if (queryId.isNotBlank()) {
+                        val existing = OtaStateStore.loadSupportQueries(context).toMutableList()
+                        val idx = existing.indexOfFirst { it.id == queryId }
+                        if (idx >= 0) {
+                            existing[idx] = existing[idx].copy(
+                                status = status.ifBlank { existing[idx].status },
+                                responseNote = note.ifBlank { existing[idx].responseNote }
+                            )
+                            OtaStateStore.saveSupportQueries(context, existing)
+                            Log.i(TAG, "SyncReceiver updated support query $queryId -> $status")
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {

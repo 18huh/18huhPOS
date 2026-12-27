@@ -1,18 +1,42 @@
 package com.poweros.admin.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +62,7 @@ fun AdminAnnounceTab(
     currentAnnouncement: Announcement?,
     onManifestUpdated: (UpdaterManifest) -> Unit
 ) {
+    val g = LocalAdminGlass.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val today = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
@@ -57,40 +82,35 @@ fun AdminAnnounceTab(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Live Preview
-        AdminSectionCard(
-            containerColor = AdminColors.TealSoft.copy(alpha = 0.4f),
-            borderColor = AdminColors.Teal.copy(alpha = 0.35f)
-        ) {
+        AdminSectionCard(containerColor = g.tealSoft, borderColor = g.teal.copy(alpha = 0.55f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Notifications, contentDescription = null, tint = AdminColors.Teal, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Notifications, contentDescription = null, tint = g.teal, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("LIVE USER BANNER PREVIEW", style = MaterialTheme.typography.labelSmall, color = AdminColors.Teal)
+                Text("LIVE USER BANNER PREVIEW", style = MaterialTheme.typography.labelSmall, color = g.teal)
             }
             Text(
                 text = title.ifBlank { "No active announcement" },
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = AdminColors.TextPrimary
+                color = g.textPrimary
             )
             if (date.isNotBlank()) {
-                Text(text = date, style = MaterialTheme.typography.bodySmall, color = AdminColors.TextMuted)
+                Text(text = date, style = MaterialTheme.typography.bodySmall, color = g.textMuted)
             }
             Text(
-                text = message.ifBlank { "Compose a fleet-wide alert below to notify all Power OS Updater users." },
+                text = message.ifBlank { "Compose a fleet-wide notice below to notify all PowerOS-Updater users." },
                 style = MaterialTheme.typography.bodyMedium,
-                color = AdminColors.TextPrimary.copy(alpha = 0.88f)
+                color = g.textSecondary
             )
         }
 
-        // Composer
         AdminSectionCard {
-            Text("ANNOUNCEMENT COMPOSER", style = MaterialTheme.typography.labelSmall, color = AdminColors.TextMuted)
+            Text("ANNOUNCEMENT COMPOSER", style = MaterialTheme.typography.labelSmall, color = g.textMuted)
 
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text("Title *") },
-                placeholder = { Text("Power OS Fleet Update") },
+                placeholder = { Text("PowerOS Fleet Notice") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("admin_announce_title_input"),
@@ -111,7 +131,7 @@ fun AdminAnnounceTab(
                 value = message,
                 onValueChange = { message = it },
                 label = { Text("Message Body *") },
-                placeholder = { Text("Important security rollout scheduled for tonight.") },
+                placeholder = { Text("Scheduled maintenance or important OTA notice.") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 120.dp)
@@ -125,16 +145,13 @@ fun AdminAnnounceTab(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Instant Local Sync Broadcast", style = MaterialTheme.typography.bodyMedium)
-                    Text("Also push directly to User app on this device", style = MaterialTheme.typography.bodySmall, color = AdminColors.TextMuted)
+                    Text("Instant Local Sync Broadcast", style = MaterialTheme.typography.bodyMedium, color = g.textPrimary)
+                    Text("Also push directly to User Portal on this device", style = MaterialTheme.typography.bodySmall, color = g.textMuted)
                 }
                 Switch(checked = broadcastLocal, onCheckedChange = { broadcastLocal = it })
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = {
                         scope.launch {
@@ -145,7 +162,7 @@ fun AdminAnnounceTab(
                                     onManifestUpdated(res.data)
                                     title = ""
                                     message = ""
-                                    banner = true to "Announcement cleared from GitHub."
+                                    banner = true to "Announcement cleared from $repo."
                                 }
                                 is ApiOpResult.Error -> banner = false to res.message
                             }
@@ -191,12 +208,13 @@ fun AdminAnnounceTab(
                         .weight(0.62f)
                         .height(50.dp)
                         .testTag("admin_publish_announce_button"),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = g.primary)
                 ) {
                     if (isBusy) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                     } else {
-                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Publish Alert", fontWeight = FontWeight.Bold)
                     }
@@ -207,17 +225,22 @@ fun AdminAnnounceTab(
         banner?.let { (ok, msg) ->
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (ok) AdminColors.EmeraldSoft else AdminColors.RoseSoft,
-                border = BorderStroke(1.dp, if (ok) AdminColors.Emerald.copy(alpha = 0.5f) else AdminColors.Rose.copy(alpha = 0.5f))
+                color = if (ok) g.successSoft else g.dangerSoft,
+                border = BorderStroke(1.dp, (if (ok) g.success else g.danger).copy(alpha = 0.5f))
             ) {
                 Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (ok) Icons.Default.CheckCircle else Icons.Default.Warning, contentDescription = null, tint = if (ok) AdminColors.Emerald else AdminColors.Rose, modifier = Modifier.size(18.dp))
+                    Icon(
+                        if (ok) Icons.Default.CheckCircle else Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = if (ok) g.success else g.danger,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) AdminColors.Emerald else AdminColors.Rose)
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) g.success else g.danger)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
     }
 }

@@ -227,7 +227,8 @@ fun OtaUpdaterScreen(
                 }
             }
 
-            if (updateResult != null && !updateResult!!.isAvailable && updateResult!!.errorMessage == null && !isLoading) {
+            val resultSnapshot = updateResult
+            if (resultSnapshot != null && !resultSnapshot.isAvailable && resultSnapshot.errorMessage == null && !isLoading) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -251,9 +252,9 @@ fun OtaUpdaterScreen(
                 }
             }
 
-            if (updateResult != null && updateResult!!.isAvailable && !isLoading) {
-                val availableList = updateResult!!.availableReleases
-                val currentSelection = selectedRelease ?: updateResult!!.latestRelease
+            if (resultSnapshot != null && resultSnapshot.isAvailable && !isLoading) {
+                val availableList = resultSnapshot.availableReleases
+                val currentSelection = selectedRelease ?: resultSnapshot.latestRelease
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),

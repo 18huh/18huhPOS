@@ -1,0 +1,28 @@
+{
+  "policyId": "<policy_id>",
+  "scopeType": "<global|brand|region|device|variant>",
+  "scopeKey": "<target_scope_identifier>",
+  "description": "<optional_notes>",
+  "channels": [
+    "<channel_id>"
+  ],
+  "releaseTypes": [
+    "full",
+    "incremental",
+    "delta",
+    "hotfix",
+    "rollback"
+  ],
+  "stagedPercent": 100,
+  "soakHours": 24,
+  "minFromVersionCode": 0,
+  "maxVersionJump": 0,
+  "branchSwitchPolicy": "<allow|block|require_approval>",
+  "allowDowngrade": false,
+  "allowedRegions": [],
+  "blockedRegions": [],
+  "holdPaused": false,
+  "holdReason": "",
+  "availabilityWindowStart": "",
+  "availabilityWindowEnd": ""
+}

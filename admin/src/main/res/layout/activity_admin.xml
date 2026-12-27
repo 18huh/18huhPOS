@@ -73,7 +73,7 @@
                         android:id="@+id/etGithubRepo"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="aara3936/PowerOS-OTA"
+                        android:text="18huh/18huhPOS"
                         android:textColor="@color/white" />
                 </com.google.android.material.textfield.TextInputLayout>
 
@@ -247,7 +247,7 @@
                         android:id="@+id/etZipUrl"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="https://github.com/aara3936/PowerOS-OTA/releases/download/v2.2.0/PowerOS_v2.2.0-BETA.zip"
+                        android:text="https://github.com/18huh/18huhPOS/releases/download/v2.2.0/PowerOS_v2.2.0-BETA.zip"
                         android:textColor="@color/white" />
                 </com.google.android.material.textfield.TextInputLayout>
 

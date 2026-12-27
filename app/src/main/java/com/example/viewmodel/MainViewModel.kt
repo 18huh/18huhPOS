@@ -4,15 +4,23 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.architecture.ModularRepoClient
+import com.example.core.architecture.ModularRepoSnapshot
 import com.example.core.dispatcher.DefaultDispatcherProvider
 import com.example.core.dispatcher.DispatcherProvider
 import com.example.core.engine.OtaEngine
 import com.example.core.model.AppEngineState
 import com.example.core.model.DialogType
 import com.example.core.model.ReleaseChannel
+import com.example.core.model.SupportQuery
+import com.example.core.model.SyncState
 import com.example.core.model.SystemUpdateStatus
 import com.example.core.model.UpdateRelease
 import com.example.core.persistence.OtaStateStore
+import android.content.Intent
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.core.repository.SystemCoreRepository
 import com.example.core.service.OtaDownloadService
 import com.example.core.worker.OtaCheckWorker
@@ -43,8 +51,20 @@ class MainViewModel(
     private val _userFeedback = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val userFeedback: SharedFlow<String> = _userFeedback.asSharedFlow()
 
+    private val _modularSnapshot = MutableStateFlow(ModularRepoSnapshot())
+    val modularSnapshot: StateFlow<ModularRepoSnapshot> = _modularSnapshot.asStateFlow()
+
+    private val _selectedDeviceId = MutableStateFlow("")
+    val selectedDeviceId: StateFlow<String> = _selectedDeviceId.asStateFlow()
+
+    private val _optedInChannels = MutableStateFlow<Set<String>>(emptySet())
+    val optedInChannels: StateFlow<Set<String>> = _optedInChannels.asStateFlow()
+
+    private val _isLoadingCatalog = MutableStateFlow(false)
+    val isLoadingCatalog: StateFlow<Boolean> = _isLoadingCatalog.asStateFlow()
+
     private var realtimePollingJob: Job? = null
-    private var isCheckingInProgress = false
+    private val isCheckingInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         initializeCoreEngine()
@@ -101,7 +121,7 @@ class MainViewModel(
                 val current = _uiState.value
                 val installable = list
                     .filter { it.channel.equals(current.currentChannel.tag, ignoreCase = true) }
-                    .filter { it.versionCode > current.versionCode && !it.freeze }
+                    .filter { it.versionCode > current.versionCode && !it.freeze && !it.isArchived }
                     .sortedByDescending { it.versionCode }
                 _uiState.value = current.copy(
                     allReleases = list,
@@ -122,6 +142,7 @@ class MainViewModel(
             OtaEngine.diagnosticsFlow.collect { diag ->
                 _uiState.value = _uiState.value.copy(
                     diagnostics = diag,
+                    syncState = diag.syncState,
                     lastCheckedMs = if (diag.checkedAtMs > 0L) diag.checkedAtMs else _uiState.value.lastCheckedMs,
                     lastError = diag.lastError
                 )
@@ -158,8 +179,57 @@ class MainViewModel(
 
     fun checkForUpdates(context: Context, preferApiFirst: Boolean = false) {
         viewModelScope.launch(dispatchers.main) {
+            refreshModularCatalog(context.applicationContext, forceNetwork = true)
             performUpdateCheck(context.applicationContext, isBackground = false, preferApiFirst = preferApiFirst)
         }
+    }
+
+    fun refreshModularCatalog(context: Context, forceNetwork: Boolean = true) {
+        viewModelScope.launch(dispatchers.io) {
+            _isLoadingCatalog.value = true
+            val state = _uiState.value
+            val snap = ModularRepoClient.loadSnapshot(
+                context = context.applicationContext,
+                repo = state.customRepo.ifBlank { OtaEngine.DEFAULT_REPO_FULL },
+                branch = OtaEngine.DEFAULT_GITHUB_BRANCH,
+                forceNetwork = forceNetwork
+            )
+            _modularSnapshot.value = snap
+            if (_selectedDeviceId.value.isBlank()) {
+                val defaultId = snap.devices.firstOrNull { !it.isArchived }?.deviceId.orEmpty()
+                if (defaultId.isNotBlank()) {
+                    _selectedDeviceId.value = defaultId
+                    OtaStateStore.saveSelectedDeviceId(context.applicationContext, defaultId)
+                }
+            }
+            _isLoadingCatalog.value = false
+        }
+    }
+
+    fun selectDevice(deviceId: String, context: Context) {
+        val clean = deviceId.trim()
+        if (clean.isBlank()) return
+        _selectedDeviceId.value = clean
+        OtaStateStore.saveSelectedDeviceId(context.applicationContext, clean)
+        val devName = _modularSnapshot.value.devices.firstOrNull { it.deviceId == clean }?.displayName ?: clean
+        _userFeedback.tryEmit("Switched device view to $devName")
+    }
+
+    fun toggleChannelOptIn(channelKey: String, context: Context) {
+        val normalized = channelKey.trim().lowercase(Locale.US)
+        if (normalized.isBlank()) return
+        val current = _optedInChannels.value.map { it.trim().lowercase(Locale.US) }.toMutableSet()
+        val enabled = if (normalized in current) {
+            current.remove(normalized)
+            false
+        } else {
+            current.add(normalized)
+            true
+        }
+        _optedInChannels.value = current.toSet()
+        OtaStateStore.saveOptedInChannels(context.applicationContext, current)
+        val label = normalized.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        _userFeedback.tryEmit(if (enabled) "Opted into $label updates" else "Opted out of $label updates")
     }
 
     private suspend fun performUpdateCheck(
@@ -167,67 +237,69 @@ class MainViewModel(
         isBackground: Boolean,
         preferApiFirst: Boolean = false
     ) {
-        if (isCheckingInProgress) return
-        isCheckingInProgress = true
-
-        if (!isBackground && _uiState.value.updateStatus != SystemUpdateStatus.DOWNLOADING) {
-            _uiState.value = _uiState.value.copy(
-                updateStatus = SystemUpdateStatus.CHECKING,
-                lastError = null
-            )
-        }
-
-        val currentState = _uiState.value
-        val channel = currentState.currentChannel
-
-        when (
-            val result = OtaEngine.checkForUpdates(
-                context = context,
-                channel = channel,
-                customManifestUrl = currentState.customManifestUrl,
-                customRepo = currentState.customRepo,
-                preferApiFirst = preferApiFirst
-            )
-        ) {
-            is OtaEngine.CheckResult.UpdateFound -> {
-                val activeRelease = result.release
-                val existingDownloaded = _uiState.value.downloadedFilePath
-                val isAlreadyDownloaded = !existingDownloaded.isNullOrBlank() &&
-                    File(existingDownloaded).exists() &&
-                    existingDownloaded.contains("_${activeRelease.versionCode}.")
+        if (!isCheckingInProgress.compareAndSet(false, true)) return
+        try {
+            if (!isBackground && _uiState.value.updateStatus != SystemUpdateStatus.DOWNLOADING) {
                 _uiState.value = _uiState.value.copy(
-                    updateStatus = if (isAlreadyDownloaded) SystemUpdateStatus.READY_TO_INSTALL else SystemUpdateStatus.UPDATE_AVAILABLE,
-                    latestRelease = activeRelease,
-                    installableReleases = result.installableReleases,
-                    allReleases = result.allReleases,
+                    updateStatus = SystemUpdateStatus.CHECKING,
+                    syncState = SyncState.CHECKING,
                     lastError = null
                 )
-                if (!isBackground) {
-                    _userFeedback.tryEmit("New update available: ${activeRelease.version}")
-                }
             }
-            is OtaEngine.CheckResult.UpToDate -> {
-                _uiState.value = _uiState.value.copy(
-                    updateStatus = SystemUpdateStatus.UP_TO_DATE,
-                    allReleases = result.allReleases,
-                    installableReleases = emptyList(),
-                    lastError = null
+
+            val currentState = _uiState.value
+            val channel = currentState.currentChannel
+
+            when (
+                val result = OtaEngine.checkForUpdates(
+                    context = context,
+                    channel = channel,
+                    customManifestUrl = currentState.customManifestUrl,
+                    customRepo = currentState.customRepo,
+                    preferApiFirst = preferApiFirst
                 )
-                if (!isBackground) {
-                    _userFeedback.tryEmit("You are up to date on ${channel.displayName}")
+            ) {
+                is OtaEngine.CheckResult.UpdateFound -> {
+                    val activeRelease = result.release
+                    val existingDownloaded = _uiState.value.downloadedFilePath
+                    val isAlreadyDownloaded = !existingDownloaded.isNullOrBlank() &&
+                        File(existingDownloaded).exists() &&
+                        existingDownloaded.contains("_${activeRelease.versionCode}.")
+                    _uiState.value = _uiState.value.copy(
+                        updateStatus = if (isAlreadyDownloaded) SystemUpdateStatus.READY_TO_INSTALL else SystemUpdateStatus.UPDATE_AVAILABLE,
+                        latestRelease = activeRelease,
+                        installableReleases = result.installableReleases,
+                        allReleases = result.allReleases,
+                        lastError = null
+                    )
+                    if (!isBackground) {
+                        _userFeedback.tryEmit("New update available: ${activeRelease.version}")
+                    }
+                }
+                is OtaEngine.CheckResult.UpToDate -> {
+                    _uiState.value = _uiState.value.copy(
+                        updateStatus = SystemUpdateStatus.UP_TO_DATE,
+                        allReleases = result.allReleases,
+                        installableReleases = emptyList(),
+                        lastError = null
+                    )
+                    if (!isBackground) {
+                        _userFeedback.tryEmit("You are up to date on ${channel.displayName}")
+                    }
+                }
+                is OtaEngine.CheckResult.Error -> {
+                    _uiState.value = _uiState.value.copy(
+                        updateStatus = SystemUpdateStatus.ERROR,
+                        lastError = result.message
+                    )
+                    if (!isBackground) {
+                        _userFeedback.tryEmit(result.message)
+                    }
                 }
             }
-            is OtaEngine.CheckResult.Error -> {
-                _uiState.value = _uiState.value.copy(
-                    updateStatus = SystemUpdateStatus.ERROR,
-                    lastError = result.message
-                )
-                if (!isBackground) {
-                    _userFeedback.tryEmit(result.message)
-                }
-            }
+        } finally {
+            isCheckingInProgress.set(false)
         }
-        isCheckingInProgress = false
     }
 
     fun selectRelease(release: UpdateRelease, context: Context) {
@@ -315,13 +387,18 @@ class MainViewModel(
                 lastCheckedMs = saved.lastCheckedMs,
                 downloadedFilePath = saved.downloadedFilePath,
                 announcement = saved.announcement,
-                latestRelease = saved.latestRelease ?: base.latestRelease
+                latestRelease = saved.latestRelease ?: base.latestRelease,
+                supportQueries = saved.supportQueries
             )
+            _selectedDeviceId.value = OtaStateStore.getSelectedDeviceId(context)
+            _optedInChannels.value = OtaStateStore.getOptedInChannels(context)
             OtaCheckWorker.schedulePeriodicCheck(
                 context.applicationContext,
                 intervalMinutes = saved.checkIntervalMinutes,
                 enabled = saved.autoCheckEnabled
             )
+            refreshModularCatalog(context.applicationContext, forceNetwork = false)
+            refreshModularCatalog(context.applicationContext, forceNetwork = true)
         }
     }
 
@@ -350,7 +427,7 @@ class MainViewModel(
         val all = _uiState.value.allReleases
         val installable = all
             .filter { it.channel.equals(channel.tag, ignoreCase = true) }
-            .filter { it.versionCode > _uiState.value.versionCode && !it.freeze }
+            .filter { it.versionCode > _uiState.value.versionCode && !it.freeze && !it.isArchived }
             .sortedByDescending { it.versionCode }
         _uiState.value = _uiState.value.copy(
             currentChannel = channel,
@@ -358,6 +435,72 @@ class MainViewModel(
             latestRelease = installable.firstOrNull()
         )
         checkForUpdates(context)
+    }
+
+    fun submitSupportQuery(
+        context: Context,
+        title: String,
+        category: String,
+        details: String,
+        deviceBuild: String,
+        deviceId: String = "",
+        variantId: String = "",
+        region: String = "",
+        subRegion: String = "",
+        regionalRom: String = "",
+        branch: String = "",
+        channel: String = ""
+    ) {
+        val cleanTitle = title.trim()
+        val cleanDetails = details.trim()
+        if (cleanTitle.isBlank()) {
+            _userFeedback.tryEmit("Please enter a short summary for your report")
+            return
+        }
+        val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val queryId = "QRY-${(1000..9999).random()}"
+        val scopeLabel = listOf(deviceId, variantId, region, subRegion, regionalRom, branch, deviceBuild)
+            .filter { it.isNotBlank() }.joinToString(" • ")
+        val newQuery = SupportQuery(
+            id = queryId,
+            title = cleanTitle,
+            category = category.ifBlank { "OTA Update" },
+            details = cleanDetails.ifBlank { "Submitted from User Portal." },
+            deviceBuild = scopeLabel.ifBlank { deviceBuild },
+            status = "New",
+            createdDate = dateStr,
+            responseNote = "Queued for review."
+        )
+        val updated = listOf(newQuery) + _uiState.value.supportQueries
+        _uiState.value = _uiState.value.copy(supportQueries = updated)
+        OtaStateStore.saveSupportQueries(context, updated)
+
+        // Notify Developer Portal if installed on the same device
+        try {
+            val intent = Intent("com.poweros.admin.ACTION_SUPPORT_QUERY").apply {
+                putExtra("extra_id", newQuery.id)
+                putExtra("extra_title", newQuery.title)
+                putExtra("extra_category", newQuery.category)
+                putExtra("extra_details", newQuery.details)
+                putExtra("extra_device_build", deviceBuild)
+                putExtra("extra_device_id", deviceId)
+                putExtra("extra_variant_id", variantId)
+                putExtra("extra_region", region)
+                putExtra("extra_sub_region", subRegion)
+                putExtra("extra_regional_rom", regionalRom)
+                putExtra("extra_branch", branch)
+                putExtra("extra_channel", channel)
+                putExtra("extra_date", newQuery.createdDate)
+            }
+            context.sendBroadcast(intent)
+        } catch (_: Exception) {}
+
+        _userFeedback.tryEmit("Submitted ticket $queryId — track status below")
+    }
+
+    fun refreshSupportQueries(context: Context) {
+        val stored = OtaStateStore.loadSupportQueries(context)
+        _uiState.value = _uiState.value.copy(supportQueries = stored)
     }
 
     fun updateSettings(wifiOnly: Boolean, intervalMinutes: Int, autoCheckEnabled: Boolean = true, context: Context? = null) {

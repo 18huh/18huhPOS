@@ -1,7 +1,9 @@
 package com.poweros.admin.github
 
+import com.poweros.admin.ReleasePublisher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,7 +16,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Native GitHub REST API Pipeline for Power OS Admin Console.
- * Directly publishes releases, tags, and announcements to the remote repository.
+ * Directly publishes releases, tags, and announcements to the configured repository (default: 18huhPOS).
  */
 object GithubApiEngine {
 
@@ -22,10 +24,20 @@ object GithubApiEngine {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .cache(null)
             .build()
     }
 
-    private const val GITHUB_API_BASE = "https://api.github.com/repos"
+    private const val GITHUB_API_BASE = "${ReleasePublisher.GITHUB_API_BASE}/repos"
+    private const val USER_AGENT = "PowerOS-Admin"
+
+    private fun authHeader(token: String): String {
+        val clean = token.trim()
+        return if (clean.startsWith("github_pat_")) "Bearer $clean" else "token $clean"
+    }
 
     data class ManifestContent(
         val sha: String,
@@ -47,16 +59,26 @@ object GithubApiEngine {
         ) : PushResult
     }
 
-    suspend fun getRemoteManifest(repo: String, token: String?): ManifestContent? = withContext(Dispatchers.IO) {
+    suspend fun getRemoteManifest(
+        repo: String = ReleasePublisher.DEFAULT_REPO,
+        token: String? = null,
+        branch: String = ReleasePublisher.DEFAULT_BRANCH,
+        manifestPath: String = ReleasePublisher.UPDATER_JSON_PATH
+    ): ManifestContent? = withContext(Dispatchers.IO) {
+        val cleanRepo = repo.trim().ifBlank { ReleasePublisher.DEFAULT_REPO }
+        val cleanBranch = branch.trim().ifBlank { ReleasePublisher.DEFAULT_BRANCH }
+        val cleanPath = manifestPath.trim().ifBlank { ReleasePublisher.UPDATER_JSON_PATH }
+
         try {
-            val url = "$GITHUB_API_BASE/$repo/contents/updater.json?ref=main&t=${System.currentTimeMillis()}"
+            val url = "$GITHUB_API_BASE/$cleanRepo/contents/$cleanPath?ref=$cleanBranch&t=${System.currentTimeMillis()}"
             val reqBuilder = Request.Builder()
                 .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
                 .header("Accept", "application/vnd.github.v3+json")
+                .header("User-Agent", USER_AGENT)
 
             if (!token.isNullOrBlank()) {
-                val auth = if (token.startsWith("github_pat_")) "Bearer $token" else "token $token"
-                reqBuilder.header("Authorization", auth)
+                reqBuilder.header("Authorization", authHeader(token))
             }
 
             httpClient.newCall(reqBuilder.build()).execute().use { response ->
@@ -82,21 +104,27 @@ object GithubApiEngine {
     }
 
     suspend fun pushManifestUpdate(
-        repo: String,
+        repo: String = ReleasePublisher.DEFAULT_REPO,
         token: String?,
         commitMessage: String,
+        branch: String = ReleasePublisher.DEFAULT_BRANCH,
+        manifestPath: String = ReleasePublisher.UPDATER_JSON_PATH,
         transform: (JSONObject) -> Unit
     ): PushResult = withContext(Dispatchers.IO) {
-        if (token.isNullOrBlank()) {
+        val cleanToken = token?.trim().orEmpty()
+        if (cleanToken.isBlank()) {
             return@withContext PushResult.Failure(
                 statusCode = 401,
                 errorMessage = "GitHub Personal Access Token (PAT) not configured.",
                 isAuthIssue = true
             )
         }
+        val cleanRepo = repo.trim().ifBlank { ReleasePublisher.DEFAULT_REPO }
+        val cleanBranch = branch.trim().ifBlank { ReleasePublisher.DEFAULT_BRANCH }
+        val cleanPath = manifestPath.trim().ifBlank { ReleasePublisher.UPDATER_JSON_PATH }
 
         try {
-            val current = getRemoteManifest(repo, token)
+            val current = getRemoteManifest(cleanRepo, cleanToken, cleanBranch, cleanPath)
             val currentSha = current?.sha.orEmpty()
             val targetJson = current?.jsonObject ?: JSONObject().apply {
                 put("releases", JSONArray())
@@ -113,14 +141,15 @@ object GithubApiEngine {
                 if (currentSha.isNotEmpty()) {
                     put("sha", currentSha)
                 }
-                put("branch", "main")
+                put("branch", cleanBranch)
             }
 
             val requestBody = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
             val request = Request.Builder()
-                .url("$GITHUB_API_BASE/$repo/contents/updater.json")
+                .url("$GITHUB_API_BASE/$cleanRepo/contents/$cleanPath")
                 .header("Accept", "application/vnd.github.v3+json")
-                .header("Authorization", "Bearer $token")
+                .header("User-Agent", USER_AGENT)
+                .header("Authorization", authHeader(cleanToken))
                 .put(requestBody)
                 .build()
 
@@ -134,13 +163,20 @@ object GithubApiEngine {
                     PushResult.Success(
                         statusCode = code,
                         commitSha = commitSha,
-                        message = "Remote updater.json successfully committed to main"
+                        message = "Remote $cleanPath successfully committed to $cleanBranch"
                     )
                 } else {
-                    val errorMsg = try {
+                    val detail = try {
                         JSONObject(respBody).optString("message", "HTTP $code")
                     } catch (_: Exception) {
                         "HTTP $code: ${response.message}"
+                    }
+                    val errorMsg = when (code) {
+                        401 -> "Unauthorized (HTTP 401): invalid or expired token"
+                        403 -> "Forbidden / rate limit exceeded (HTTP 403): $detail"
+                        404 -> "Repository or branch not found (HTTP 404): $detail"
+                        409 -> "Commit conflict (HTTP 409): refresh manifest and retry"
+                        else -> detail
                     }
                     PushResult.Failure(
                         statusCode = code,

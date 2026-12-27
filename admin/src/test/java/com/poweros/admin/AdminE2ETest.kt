@@ -47,7 +47,7 @@ class AdminE2ETest {
                   "versionCode": 440,
                   "releaseDate": "2026-09-21",
                   "size": "28 MB",
-                  "downloadUrl": "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.4.0/PowerOS_v4.4.0.zip",
+                  "downloadUrl": "https://github.com/18huh/18huhPOS/releases/download/v4.4.0/PowerOS_v4.4.0.zip",
                   "sha256": "4b5d84c6c9a3bfd3f66904c102a99d08e1ec26a8d6e32d66023cf878bb28a011",
                   "changelog": "Stable base release"
                 },
@@ -57,7 +57,7 @@ class AdminE2ETest {
                   "versionCode": 450,
                   "releaseDate": "2026-09-29",
                   "size": "29 MB",
-                  "downloadUrl": "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
+                  "downloadUrl": "https://github.com/18huh/18huhPOS/releases/download/v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
                   "sha256": "a69f78326a1112b4e2f893f41ff72d0012bc0b9856f74a0c8411d3311f92e859",
                   "changelog": "Beta base release"
                 }
@@ -73,19 +73,19 @@ class AdminE2ETest {
         server = LocalHttpServer { req ->
             val path = req.path.substringBefore("?")
             when {
-                path == "/repos/aara3936/PowerOS-Updater" -> HttpResp(
+                path == "/repos/demo-owner/18huhPOS" -> HttpResp(
                     200,
-                    """{"full_name":"aara3936/PowerOS-Updater","private":false,"default_branch":"main","permissions":{"push":true}}""".toByteArray(),
+                    """{"full_name":"demo-owner/18huhPOS","private":false,"default_branch":"main","permissions":{"push":true}}""".toByteArray(),
                     mapOf("Content-Type" to "application/json", "X-RateLimit-Remaining" to "4999", "X-RateLimit-Limit" to "5000")
                 )
-                path == "/repos/aara3936/PowerOS-Updater/contents/updater.json" && req.method == "GET" -> {
+                path == "/repos/demo-owner/18huhPOS/contents/updater.json" && req.method == "GET" -> {
                     val envelope = JsonObject().apply {
                         addProperty("sha", storedSha)
                         addProperty("content", storedManifestJson.encodeUtf8().base64())
                     }
                     HttpResp(200, gson.toJson(envelope).toByteArray(), mapOf("Content-Type" to "application/json"))
                 }
-                path == "/repos/aara3936/PowerOS-Updater/contents/updater.json" && req.method == "PUT" -> {
+                path == "/repos/demo-owner/18huhPOS/contents/updater.json" && req.method == "PUT" -> {
                     if (req.headers["authorization"].isNullOrBlank()) {
                         HttpResp(401, """{"message":"Unauthorized"}""".toByteArray())
                     } else {
@@ -95,8 +95,14 @@ class AdminE2ETest {
                         HttpResp(200, """{"commit":{"sha":"commit-abc1234567"}}""".toByteArray(), mapOf("Content-Type" to "application/json"))
                     }
                 }
-                path == "/aara3936/PowerOS-Updater/main/updater.json" -> {
+                path == "/demo-owner/18huhPOS/main/updater.json" -> {
                     HttpResp(200, storedManifestJson.toByteArray(), mapOf("Content-Type" to "application/json"))
+                }
+                path == "/repos/demo-owner/missing-repo" -> {
+                    HttpResp(404, """{"message":"Not Found"}""".toByteArray(), mapOf("Content-Type" to "application/json"))
+                }
+                path == "/repos/demo-owner/forbidden-repo" -> {
+                    HttpResp(403, """{"message":"API rate limit exceeded"}""".toByteArray(), mapOf("Content-Type" to "application/json"))
                 }
                 path == "/assets/PowerOS_v4.6.0.zip" -> {
                     if (req.method == "HEAD") {
@@ -117,14 +123,45 @@ class AdminE2ETest {
     }
 
     @Test
+    fun testAdminDefaultRepositoryConstants() {
+        assertEquals("18huh/18huhPOS", ReleasePublisher.DEFAULT_REPO)
+        assertEquals("main", ReleasePublisher.DEFAULT_BRANCH)
+        assertEquals("https://github.com/18huh/18huhPOS", ReleasePublisher.DEFAULT_REPO_URL)
+        assertEquals("https://github.com/18huh/18huhPOS/releases/", ReleasePublisher.DEFAULT_RELEASES_BASE_URL)
+        assertEquals("https://raw.githubusercontent.com/18huh/18huhPOS/main/", ReleasePublisher.DEFAULT_RAW_BASE_MAIN)
+        assertTrue(ReleasePublisher.isLegacyRepo("aara3936/PowerOS-Updater"))
+        assertTrue(ReleasePublisher.isLegacyRepo("aara3936/PowerOS-OTA"))
+        assertTrue(ReleasePublisher.isLegacyRepo("[NEW_USERNAME]/18huhPOS"))
+    }
+
+    @Test
+    fun testSampleManifestHasAllThreeReleaseAreas() {
+        val publisher = ReleasePublisher()
+        val json = publisher.generateCleanSampleManifest()
+        assertTrue(json.contains("18huh/18huhPOS"))
+        assertTrue(json.contains("PRIMARY"))
+        assertTrue(json.contains("REGIONAL"))
+        assertTrue(json.contains("HOTFIX"))
+        val errors = publisher.validateManifestJson(json).filter { it.severity == "ERROR" }
+        assertTrue("Sample manifest should have zero errors, got $errors", errors.isEmpty())
+    }
+
+    @Test
     fun testAdminFullLifecycle_publish_validate_freeze_announce_rollback() = runTest {
         val publisher = ReleasePublisher(apiBaseUrl = baseUrl, rawBaseUrl = baseUrl)
+        val testRepo = "demo-owner/18huhPOS"
 
-        val health = publisher.testRepoConnection(token = "github_pat_test123")
+        val health = publisher.testRepoConnection(repo = testRepo, token = "github_pat_test123")
         assertTrue("Expected health success, got $health", health is ApiOpResult.Success)
         val healthData = (health as ApiOpResult.Success).data
         assertTrue(healthData.canPush)
         assertEquals(4999, healthData.rateLimitRemaining)
+
+        // Verify explicit 404 and 403 error reporting
+        val missingRes = publisher.testRepoConnection(repo = "demo-owner/missing-repo", token = "github_pat_test123")
+        assertTrue(missingRes is ApiOpResult.Error && missingRes.httpCode == 404 && missingRes.message.contains("404"))
+        val forbiddenRes = publisher.testRepoConnection(repo = "demo-owner/forbidden-repo", token = "github_pat_test123")
+        assertTrue(forbiddenRes is ApiOpResult.Error && forbiddenRes.httpCode == 403 && forbiddenRes.message.contains("403"))
 
         val asset = publisher.checkAssetUrl("$baseUrl/assets/PowerOS_v4.6.0.zip")
         assertTrue("Expected asset reachable: $asset", asset.isReachable)
@@ -139,6 +176,7 @@ class AdminE2ETest {
             downloadUrl = "$baseUrl/assets/PowerOS_v4.6.0.zip",
             sha256 = sampleZipSha256,
             token = "github_pat_test123",
+            repo = testRepo,
             size = ReleasePublisher.formatBytes(sampleZipBytes.size.toLong()),
             allowCustomDownloadUrl = true
         )
@@ -160,9 +198,10 @@ class AdminE2ETest {
             versionCode = 460,
             channel = "stable",
             changelog = "Duplicate code should fail",
-            downloadUrl = "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.6.0/a.zip",
+            downloadUrl = "https://github.com/demo-owner/18huhPOS/releases/download/v4.6.0/a.zip",
             sha256 = "",
-            token = "github_pat_test123"
+            token = "github_pat_test123",
+            repo = testRepo
         )
         assertTrue(dupResult is PublishResult.Error)
 
@@ -171,9 +210,10 @@ class AdminE2ETest {
             versionCode = 470,
             channel = "stable",
             changelog = "Bad hash",
-            downloadUrl = "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.7.0/a.zip",
+            downloadUrl = "https://github.com/demo-owner/18huhPOS/releases/download/v4.7.0/a.zip",
             sha256 = "not-a-valid-sha",
-            token = "github_pat_test123"
+            token = "github_pat_test123",
+            repo = testRepo
         )
         assertTrue(badSha is PublishResult.Error)
 
@@ -181,20 +221,22 @@ class AdminE2ETest {
             targetChannel = "stable",
             targetVersionCode = 460,
             updatedRelease = success.release.copy(freeze = true),
-            token = "github_pat_test123"
+            token = "github_pat_test123",
+            repo = testRepo
         )
         assertTrue(freezeRes is ApiOpResult.Success)
         assertTrue((freezeRes as ApiOpResult.Success).data.releases.first { it.versionCode == 460 }.freeze)
 
         val annRes = publisher.publishAnnouncement(
             Announcement("E2E Alert", "2026-12-26", "Automated test broadcast"),
-            token = "github_pat_test123"
+            token = "github_pat_test123",
+            repo = testRepo
         )
         assertTrue(annRes is ApiOpResult.Success)
         assertEquals(3, (annRes as ApiOpResult.Success).data.releases.size)
         assertEquals("E2E Alert", annRes.data.announcement?.title)
 
-        val delRes = publisher.deleteRelease("stable", 460, token = "github_pat_test123")
+        val delRes = publisher.deleteRelease("stable", 460, token = "github_pat_test123", repo = testRepo)
         assertTrue(delRes is ApiOpResult.Success)
         assertEquals(2, (delRes as ApiOpResult.Success).data.releases.size)
     }

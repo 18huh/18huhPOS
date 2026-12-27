@@ -1,0 +1,17 @@
+{
+  "manifestVersion": "3.0.0",
+  "schemaVersion": "3.0",
+  "updatedAt": "",
+  "repository": "18huh/18huhPOS",
+  "branch": "main",
+  "activeChannels": [],
+  "endpoints": {
+    "repoUrl": "https://github.com/18huh/18huhPOS",
+    "rawBase": "https://raw.githubusercontent.com/18huh/18huhPOS/main/",
+    "releasesBase": "https://github.com/18huh/18huhPOS/releases/",
+    "devicesIndex": "devices/index.json",
+    "queriesIndex": "queries/index.json",
+    "rolloutPolicies": "policies/rollout-rules.json",
+    "legacyManifest": "updater.json"
+  }
+}

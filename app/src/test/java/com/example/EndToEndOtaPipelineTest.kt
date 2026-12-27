@@ -53,7 +53,7 @@ class EndToEndOtaPipelineTest {
                   "versionCode": 440,
                   "releaseDate": "2026-09-21",
                   "size": "28 MB",
-                  "downloadUrl": "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.4.0/PowerOS_v4.4.0.zip",
+                  "downloadUrl": "https://github.com/18huh/18huhPOS/releases/download/v4.4.0/PowerOS_v4.4.0.zip",
                   "sha256": "4b5d84c6c9a3bfd3f66904c102a99d08e1ec26a8d6e32d66023cf878bb28a011",
                   "changelog": "Power OS 4.4.0 Stable"
                 },
@@ -63,7 +63,7 @@ class EndToEndOtaPipelineTest {
                   "versionCode": 450,
                   "releaseDate": "2026-09-29",
                   "size": "29 MB",
-                  "downloadUrl": "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
+                  "downloadUrl": "https://github.com/18huh/18huhPOS/releases/download/v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
                   "sha256": "a69f78326a1112b4e2f893f41ff72d0012bc0b9856f74a0c8411d3311f92e859",
                   "changelog": "Power OS 4.5.0-BETA"
                 }
@@ -96,6 +96,8 @@ class EndToEndOtaPipelineTest {
                 "/releases/download/v4.6.0/PowerOS_v4.6.0.zip" -> {
                     HttpResp(200, zipBytes, mapOf("Content-Type" to "application/zip"))
                 }
+                "/error/403/updater.json" -> HttpResp(403, "Forbidden".toByteArray())
+                "/error/404/updater.json" -> HttpResp(404, "Not Found".toByteArray())
                 else -> HttpResp(404, "Not Found".toByteArray())
             }
         }
@@ -109,10 +111,35 @@ class EndToEndOtaPipelineTest {
 
     @Test
     fun testUserAndAdminTargetSameRepository() {
-        assertEquals("aara3936/PowerOS-Updater", OtaEngine.DEFAULT_REPO_FULL)
-        assertEquals("aara3936/PowerOS-Updater", UpdateChecker.DEFAULT_REPO)
-        assertTrue(OtaEngine.DEFAULT_GITHUB_RAW_URL.contains("aara3936/PowerOS-Updater"))
-        assertTrue(UpdateChecker.UPDATER_JSON_URL.contains("aara3936/PowerOS-Updater"))
+        assertEquals("18huh/18huhPOS", OtaEngine.DEFAULT_REPO_FULL)
+        assertEquals("18huh/18huhPOS", UpdateChecker.DEFAULT_REPO)
+        assertEquals("main", OtaEngine.DEFAULT_GITHUB_BRANCH)
+        assertEquals("https://github.com/18huh/18huhPOS", OtaEngine.DEFAULT_REPO_URL)
+        assertEquals("https://github.com/18huh/18huhPOS/releases/", OtaEngine.DEFAULT_RELEASES_BASE_URL)
+        assertEquals("https://raw.githubusercontent.com/18huh/18huhPOS/main/updater.json", OtaEngine.DEFAULT_GITHUB_RAW_URL)
+        assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, UpdateChecker.UPDATER_JSON_URL)
+        assertEquals(OtaEngine.DEFAULT_GITHUB_API_URL, UpdateChecker.GITHUB_API_URL)
+        val (migratedRaw, _) = OtaEngine.resolveManifestUrls(customRepo = "aara3936/PowerOS-Updater")
+        assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedRaw)
+        val (migratedPlaceholder, _) = OtaEngine.resolveManifestUrls(customRepo = "[NEW_USERNAME]/18huhPOS")
+        assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedPlaceholder)
+        val (migratedUrl, _) = OtaEngine.resolveManifestUrls(customManifestUrl = "https://raw.githubusercontent.com/aara3936/PowerOS-OTA/main/updater.json")
+        assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedUrl)
+    }
+
+    @Test
+    fun testHttp404And403AndMalformedUrlErrors() = runTest {
+        val checker = UpdateChecker()
+        val r404 = checker.checkForUpdates(channel = "stable", currentVersionCode = 210, url = "$baseUrl/error/404/updater.json", apiUrl = null)
+        assertEquals(404, r404.httpStatusCode)
+        assertTrue(r404.errorMessage?.contains("404") == true)
+
+        val r403 = checker.checkForUpdates(channel = "stable", currentVersionCode = 210, url = "$baseUrl/error/403/updater.json", apiUrl = null)
+        assertEquals(403, r403.httpStatusCode)
+        assertTrue(r403.errorMessage?.contains("403") == true)
+
+        val rBad = checker.checkForUpdates(channel = "stable", currentVersionCode = 210, url = "not-a-valid-url", apiUrl = null)
+        assertTrue(rBad.errorMessage?.contains("Malformed") == true)
     }
 
     @Test
@@ -138,7 +165,7 @@ class EndToEndOtaPipelineTest {
                   "versionCode": 440,
                   "releaseDate": "2026-09-21",
                   "size": "28 MB",
-                  "downloadUrl": "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.4.0/PowerOS_v4.4.0.zip",
+                  "downloadUrl": "https://github.com/18huh/18huhPOS/releases/download/v4.4.0/PowerOS_v4.4.0.zip",
                   "sha256": "4b5d84c6c9a3bfd3f66904c102a99d08e1ec26a8d6e32d66023cf878bb28a011",
                   "changelog": "Base stable"
                 },
@@ -148,7 +175,7 @@ class EndToEndOtaPipelineTest {
                   "versionCode": 450,
                   "releaseDate": "2026-09-29",
                   "size": "29 MB",
-                  "downloadUrl": "https://github.com/aara3936/PowerOS-Updater/releases/download/v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
+                  "downloadUrl": "https://github.com/18huh/18huhPOS/releases/download/v4.5.0-BETA/PowerOS_v4.5.0-BETA.zip",
                   "sha256": "a69f78326a1112b4e2f893f41ff72d0012bc0b9856f74a0c8411d3311f92e859",
                   "changelog": "Base beta"
                 },

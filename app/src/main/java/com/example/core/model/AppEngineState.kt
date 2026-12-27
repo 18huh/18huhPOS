@@ -14,7 +14,7 @@ enum class DialogType {
 
 @Keep
 data class AppEngineState(
-    val appName: String = "Power OS Updater",
+    val appName: String = "PowerOS-Updater",
     val versionName: String = "2.1.0-RELEASE",
     val versionCode: Int = 210,
     val isInitialized: Boolean = false,
@@ -24,6 +24,7 @@ data class AppEngineState(
     val targetFrameTimeBudgetMs: Float = 16.67f,
     val lifecycleStateDescription: String = "Created",
     val updateStatus: SystemUpdateStatus = SystemUpdateStatus.UP_TO_DATE,
+    val syncState: SyncState = SyncState.CHECKING,
     val currentChannel: ReleaseChannel = ReleaseChannel.STABLE,
     val announcement: SystemAnnouncement? = null,
     val latestRelease: UpdateRelease? = null,
@@ -42,7 +43,8 @@ data class AppEngineState(
     val downloadEtaText: String = "",
     val isDownloadResuming: Boolean = false,
     val lastError: String? = null,
-    val diagnostics: OtaDiagnostics = OtaDiagnostics()
+    val diagnostics: OtaDiagnostics = OtaDiagnostics(),
+    val supportQueries: List<SupportQuery> = emptyList()
 )
 
 sealed interface AppEngineEvent {

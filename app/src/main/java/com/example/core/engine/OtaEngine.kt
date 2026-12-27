@@ -33,11 +33,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.ByteString.Companion.decodeBase64
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -47,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class OtaDiagnostics(
     val sourceUsed: String = "Not checked yet",
+    val syncState: com.example.core.model.SyncState = com.example.core.model.SyncState.OFFLINE,
     val manifestUrl: String = OtaEngine.DEFAULT_GITHUB_RAW_URL,
     val httpStatusCode: Int = 0,
     val latencyMs: Long = 0L,
@@ -62,11 +64,19 @@ object OtaEngine {
     const val CURRENT_VERSION_NAME = BuildConfig.VERSION_NAME
     private const val TAG = "[OTA_CRITICAL_LOG]"
 
-    const val DEFAULT_GITHUB_OWNER = "aara3936"
-    const val DEFAULT_GITHUB_REPO = "PowerOS-Updater"
+    const val DEFAULT_GITHUB_OWNER = "18huh"
+    const val DEFAULT_GITHUB_REPO = "18huhPOS"
+    const val DEFAULT_GITHUB_BRANCH = "main"
+    const val DEFAULT_MANIFEST_PATH = "updater.json"
     const val DEFAULT_REPO_FULL = "$DEFAULT_GITHUB_OWNER/$DEFAULT_GITHUB_REPO"
-    const val DEFAULT_GITHUB_RAW_URL = "https://raw.githubusercontent.com/$DEFAULT_REPO_FULL/main/updater.json"
-    const val DEFAULT_GITHUB_API_URL = "https://api.github.com/repos/$DEFAULT_REPO_FULL/contents/updater.json?ref=main"
+    const val DEFAULT_REPO_URL = "https://github.com/$DEFAULT_REPO_FULL"
+    const val DEFAULT_RELEASES_BASE_URL = "$DEFAULT_REPO_URL/releases/"
+    const val DEFAULT_GITHUB_RAW_BASE_URL = "https://raw.githubusercontent.com/$DEFAULT_REPO_FULL/$DEFAULT_GITHUB_BRANCH/"
+    const val DEFAULT_GITHUB_RAW_URL = "${DEFAULT_GITHUB_RAW_BASE_URL}$DEFAULT_MANIFEST_PATH"
+    const val DEFAULT_GITHUB_API_URL = "https://api.github.com/repos/$DEFAULT_REPO_FULL/contents/$DEFAULT_MANIFEST_PATH?ref=$DEFAULT_GITHUB_BRANCH"
+    const val USER_AGENT = "PowerOS-Updater/$CURRENT_VERSION_NAME"
+
+    private val LEGACY_REPOS = setOf("aara3936/PowerOS-Updater", "aara3936/PowerOS-OTA", "[NEW_USERNAME]/18huhPOS")
 
     private const val NOTIFICATION_CHANNEL_ID = "power_os_ota_channel"
     private const val NOTIFICATION_ID = 2026
@@ -147,19 +157,37 @@ object OtaEngine {
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
-    fun resolveManifestUrls(customManifestUrl: String? = null, customRepo: String? = null): Pair<String, String?> {
+    fun isLegacyRepo(repo: String): Boolean {
+        val clean = repo.trim().removeSuffix("/")
+        return LEGACY_REPOS.any { it.equals(clean, ignoreCase = true) }
+    }
+
+    fun isLegacyUrl(url: String): Boolean {
+        val clean = url.trim().lowercase()
+        return clean.contains("aara3936/poweros-updater") ||
+            clean.contains("aara3936/poweros-ota") ||
+            clean.contains("[new_username]/18huhpos")
+    }
+
+    fun resolveManifestUrls(
+        customManifestUrl: String? = null,
+        customRepo: String? = null,
+        branch: String = DEFAULT_GITHUB_BRANCH
+    ): Pair<String, String?> {
         val cleanCustomUrl = customManifestUrl?.trim().orEmpty()
-        if (cleanCustomUrl.isNotBlank()) {
+        if (cleanCustomUrl.isNotBlank() && !isLegacyUrl(cleanCustomUrl)) {
             return cleanCustomUrl to null
         }
-        val repo = customRepo?.trim().orEmpty().ifBlank { DEFAULT_REPO_FULL }
-        val rawUrl = "https://raw.githubusercontent.com/$repo/main/updater.json"
-        val apiUrl = "https://api.github.com/repos/$repo/contents/updater.json?ref=main"
+        val rawRepo = customRepo?.trim().orEmpty()
+        val repo = if (rawRepo.isBlank() || isLegacyRepo(rawRepo)) DEFAULT_REPO_FULL else rawRepo
+        val cleanBranch = branch.trim().ifBlank { DEFAULT_GITHUB_BRANCH }
+        val rawUrl = "https://raw.githubusercontent.com/$repo/$cleanBranch/$DEFAULT_MANIFEST_PATH"
+        val apiUrl = "https://api.github.com/repos/$repo/contents/$DEFAULT_MANIFEST_PATH?ref=$cleanBranch"
         return rawUrl to apiUrl
     }
 
     /**
-     * Checks for updates against PowerOS-Updater repository (or custom override URL/repo).
+     * Checks for updates against the 18huhPOS repository (or custom override URL/repo).
      * Tries GitHub Contents API when Raw fails or lags behind commits, parses the full
      * "releases" array (plus legacy schemas), skips frozen rollouts, and exposes history.
      */
@@ -180,19 +208,48 @@ object OtaEngine {
         }
         logInfo("Checking updates for channel='${channel.tag}' installed=$CURRENT_VERSION_NAME ($CURRENT_VERSION_CODE) url=$rawUrl")
 
-        val fetchOutcome = if (preferApiFirst && !apiUrl.isNullOrBlank()) {
-            fetchGithubApiManifest(apiUrl) ?: fetchRemoteManifest(rawUrl)
+        _diagnosticsFlow.value = _diagnosticsFlow.value.copy(
+            syncState = com.example.core.model.SyncState.CHECKING,
+            manifestUrl = rawUrl,
+            lastError = null
+        )
+
+        val attempts = if (preferApiFirst && !apiUrl.isNullOrBlank()) {
+            listOf(apiUrl to true, rawUrl to false)
         } else {
-            fetchRemoteManifest(rawUrl) ?: apiUrl?.let { fetchGithubApiManifest(it) }
+            buildList {
+                add(rawUrl to false)
+                if (!apiUrl.isNullOrBlank()) add(apiUrl to true)
+            }
         }
 
-        if (fetchOutcome == null || fetchOutcome.json.isBlank()) {
-            val errMsg = "Unable to reach update server ($rawUrl)"
+        var fetchOutcome: FetchOutcome? = null
+        var usedFallback = false
+        var lastHttpCode = 0
+        var lastFetchError: String? = null
+        attempts.forEachIndexed { idx, (targetUrl, isApi) ->
+            if (fetchOutcome == null) {
+                val attempt = if (isApi) fetchGithubApiManifest(targetUrl) else fetchRemoteManifest(targetUrl)
+                if (attempt.json.isNotBlank()) {
+                    fetchOutcome = attempt
+                    usedFallback = idx > 0
+                } else {
+                    lastHttpCode = attempt.httpCode
+                    lastFetchError = attempt.errorMessage
+                }
+            }
+        }
+
+        val resolvedOutcome = fetchOutcome
+        if (resolvedOutcome == null || resolvedOutcome.json.isBlank()) {
+            val errMsg = lastFetchError ?: "Unable to reach update server ($rawUrl)"
+            val isOffline = lastHttpCode == 0 && (errMsg.contains("Network error", ignoreCase = true) || errMsg.contains("Unable to resolve", ignoreCase = true))
             logError(errMsg)
             _diagnosticsFlow.value = OtaDiagnostics(
-                sourceUsed = "Unreachable",
+                sourceUsed = if (isOffline) "Offline" else "Unreachable",
+                syncState = if (isOffline) com.example.core.model.SyncState.OFFLINE else com.example.core.model.SyncState.ERROR,
                 manifestUrl = rawUrl,
-                httpStatusCode = 0,
+                httpStatusCode = lastHttpCode,
                 latencyMs = System.currentTimeMillis() - startTime,
                 checkedAtMs = System.currentTimeMillis(),
                 lastError = errMsg
@@ -200,11 +257,11 @@ object OtaEngine {
             if (_statusFlow.value != SystemUpdateStatus.DOWNLOADING) {
                 _statusFlow.value = SystemUpdateStatus.ERROR
             }
-            _userFeedbackFlow.tryEmit("Network error checking for updates")
+            _userFeedbackFlow.tryEmit(errMsg)
             return@withContext CheckResult.Error(errMsg)
         }
 
-        val finalJson = fetchOutcome.json
+        val finalJson = resolvedOutcome.json
 
         val announcement = parseAnnouncementJson(finalJson)
         if (announcement != null) {
@@ -220,15 +277,21 @@ object OtaEngine {
             .sortedByDescending { it.versionCode }
 
         val installableReleases = channelReleases
-            .filter { it.versionCode > CURRENT_VERSION_CODE && !it.freeze }
+            .filter { it.versionCode > CURRENT_VERSION_CODE && !it.freeze && !it.isArchived }
 
         val release = installableReleases.firstOrNull() ?: parseReleaseJson(finalJson, channel)
         val latency = System.currentTimeMillis() - startTime
+        val computedSync = when {
+            allReleases.isEmpty() && release == null -> com.example.core.model.SyncState.ERROR
+            usedFallback -> com.example.core.model.SyncState.FALLBACK
+            else -> com.example.core.model.SyncState.SYNCED
+        }
 
         _diagnosticsFlow.value = OtaDiagnostics(
-            sourceUsed = fetchOutcome.source,
-            manifestUrl = fetchOutcome.url,
-            httpStatusCode = fetchOutcome.httpCode,
+            sourceUsed = resolvedOutcome.source,
+            syncState = computedSync,
+            manifestUrl = resolvedOutcome.url,
+            httpStatusCode = resolvedOutcome.httpCode,
             latencyMs = latency,
             totalReleasesFound = allReleases.size,
             channelReleasesFound = channelReleases.size,
@@ -252,9 +315,9 @@ object OtaEngine {
         _latestReleaseFlow.value = displayRelease
 
         val isNewer = newestInstallable != null
-        logInfo("Check complete via ${fetchOutcome.source} (${latency}ms): total=${allReleases.size}, channel=${channelReleases.size}, installable=${installableReleases.size}, isNewer=$isNewer")
+        logInfo("Check complete via ${resolvedOutcome.source} (${latency}ms): total=${allReleases.size}, channel=${channelReleases.size}, installable=${installableReleases.size}, isNewer=$isNewer")
 
-        if (isNewer && newestInstallable != null) {
+        if (newestInstallable != null) {
             OtaStateStore.saveLatestRelease(context, newestInstallable)
             OtaStateStore.saveLastChecked(context, System.currentTimeMillis())
             if (_statusFlow.value != SystemUpdateStatus.DOWNLOADING && _statusFlow.value != SystemUpdateStatus.READY_TO_INSTALL) {
@@ -274,9 +337,25 @@ object OtaEngine {
         }
     }
 
-    private data class FetchOutcome(val source: String, val url: String, val httpCode: Int, val json: String)
+    private data class FetchOutcome(
+        val source: String,
+        val url: String,
+        val httpCode: Int,
+        val json: String,
+        val errorMessage: String? = null
+    )
 
-    private fun fetchRemoteManifest(baseUrl: String): FetchOutcome? {
+    private fun describeHttpFailure(source: String, code: Int, message: String): String {
+        return when (code) {
+            401 -> "$source HTTP 401: Unauthorized (check repository visibility or token)"
+            403 -> "$source HTTP 403: Access forbidden or GitHub API rate limit reached"
+            404 -> "$source HTTP 404: updater.json not found on main branch"
+            429 -> "$source HTTP 429: Too many requests, try again shortly"
+            else -> "$source HTTP $code: ${message.ifBlank { "Request failed" }}"
+        }
+    }
+
+    private fun fetchRemoteManifest(baseUrl: String): FetchOutcome {
         return try {
             val timestamp = System.currentTimeMillis()
             val rand = (1000..9999).random()
@@ -290,25 +369,35 @@ object OtaEngine {
                 .header("Pragma", "no-cache")
                 .header("Expires", "0")
                 .header("Accept", "application/json, text/plain, */*")
-                .header("User-Agent", "PowerOS-OTA-Client/$CURRENT_VERSION_NAME")
+                .header("User-Agent", USER_AGENT)
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     val body = response.body?.string()?.trim().orEmpty()
-                    if (body.isNotBlank()) FetchOutcome("GitHub Raw", baseUrl, response.code, body) else null
+                    if (body.isNotBlank()) {
+                        FetchOutcome("GitHub Raw", baseUrl, response.code, body)
+                    } else {
+                        FetchOutcome("GitHub Raw", baseUrl, response.code, "", "GitHub Raw returned an empty updater.json")
+                    }
                 } else {
-                    logWarn("Raw manifest HTTP ${response.code}: $baseUrl")
-                    null
+                    val err = describeHttpFailure("GitHub Raw", response.code, response.message)
+                    logWarn(err)
+                    FetchOutcome("GitHub Raw", baseUrl, response.code, "", err)
                 }
             }
+        } catch (e: IllegalArgumentException) {
+            val err = "Malformed manifest URL: $baseUrl"
+            logError(err, e)
+            FetchOutcome("GitHub Raw", baseUrl, 0, "", err)
         } catch (e: Exception) {
-            logError("Exception fetching raw manifest: ${e.message}", e)
-            null
+            val err = "Network error fetching raw manifest: ${e.localizedMessage ?: e.message ?: "Connection failed"}"
+            logError(err, e)
+            FetchOutcome("GitHub Raw", baseUrl, 0, "", err)
         }
     }
 
-    private fun fetchGithubApiManifest(apiUrl: String): FetchOutcome? {
+    private fun fetchGithubApiManifest(apiUrl: String): FetchOutcome {
         return try {
             val timestamp = System.currentTimeMillis()
             val sep = if (apiUrl.contains("?")) "&" else "?"
@@ -320,14 +409,17 @@ object OtaEngine {
                 .header("Cache-Control", "no-cache, no-store, must-revalidate")
                 .header("Pragma", "no-cache")
                 .header("Accept", "application/vnd.github.v3+json")
-                .header("User-Agent", "PowerOS-OTA-Client/$CURRENT_VERSION_NAME")
+                .header("User-Agent", USER_AGENT)
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     val body = response.body?.string().orEmpty()
-                    val json = JSONObject(body)
-                    val base64Content = json.optString("content", "")
+                    val json = JsonParser.parseString(body).asJsonObject
+                    val base64Content = json.get("content")
+                        ?.takeIf { !it.isJsonNull }
+                        ?.asString
+                        .orEmpty()
                         .replace("\n", "")
                         .replace("\r", "")
                         .trim()
@@ -339,15 +431,23 @@ object OtaEngine {
 
                     if (!decoded.isNullOrBlank()) {
                         FetchOutcome("GitHub API", apiUrl, response.code, decoded)
-                    } else null
+                    } else {
+                        FetchOutcome("GitHub API", apiUrl, response.code, "", "Failed to decode GitHub API updater.json payload")
+                    }
                 } else {
-                    logWarn("GitHub API HTTP ${response.code}: $apiUrl")
-                    null
+                    val err = describeHttpFailure("GitHub API", response.code, response.message)
+                    logWarn(err)
+                    FetchOutcome("GitHub API", apiUrl, response.code, "", err)
                 }
             }
+        } catch (e: IllegalArgumentException) {
+            val err = "Malformed GitHub API URL: $apiUrl"
+            logError(err, e)
+            FetchOutcome("GitHub API", apiUrl, 0, "", err)
         } catch (e: Exception) {
-            logError("Exception in GitHub API fetch: ${e.message}", e)
-            null
+            val err = "Network error in GitHub API fetch: ${e.localizedMessage ?: e.message ?: "Connection failed"}"
+            logError(err, e)
+            FetchOutcome("GitHub API", apiUrl, 0, "", err)
         }
     }
 
@@ -426,23 +526,25 @@ object OtaEngine {
     private fun parseReleaseJsonManualList(jsonString: String): List<UpdateRelease> {
         val list = mutableListOf<UpdateRelease>()
         try {
-            val root = JSONObject(jsonString)
-            if (root.has("releases")) {
-                val arr = root.getJSONArray("releases")
-                for (i in 0 until arr.length()) {
-                    parseSingleJsonObject(arr.getJSONObject(i), null)?.let { list.add(it) }
+            val root = JsonParser.parseString(jsonString).asJsonObject
+            if (root.has("releases") && root.get("releases").isJsonArray) {
+                val arr = root.getAsJsonArray("releases")
+                arr.forEach { elem ->
+                    if (elem.isJsonObject) parseSingleJsonObject(elem.asJsonObject, null)?.let { list.add(it) }
                 }
-            } else if (root.has("channels")) {
-                val channels = root.getJSONObject("channels")
-                channels.keys().forEach { ch ->
-                    channels.optJSONObject(ch)?.let { obj ->
-                        parseSingleJsonObject(obj, ch)?.let { list.add(it) }
+            } else if (root.has("channels") && root.get("channels").isJsonObject) {
+                val channels = root.getAsJsonObject("channels")
+                channels.keySet().forEach { ch ->
+                    val elem = channels.get(ch)
+                    if (elem != null && elem.isJsonObject) {
+                        parseSingleJsonObject(elem.asJsonObject, ch)?.let { list.add(it) }
                     }
                 }
             } else {
                 for (ch in listOf("stable", "beta")) {
-                    root.optJSONObject(ch)?.let { obj ->
-                        parseSingleJsonObject(obj, ch)?.let { list.add(it) }
+                    val elem = root.get(ch)
+                    if (elem != null && elem.isJsonObject) {
+                        parseSingleJsonObject(elem.asJsonObject, ch)?.let { list.add(it) }
                     }
                 }
                 if (list.isEmpty()) {
@@ -453,52 +555,51 @@ object OtaEngine {
         return list
     }
 
-    private fun parseSingleJsonObject(releaseObj: JSONObject, defaultChannel: String?): UpdateRelease? {
-        val channel = releaseObj.optString("channel", defaultChannel ?: "stable").trim().lowercase().ifBlank { "stable" }
-        val version = when {
-            releaseObj.has("version_name") -> releaseObj.optString("version_name")
-            releaseObj.has("version") -> releaseObj.optString("version")
-            releaseObj.has("versionName") -> releaseObj.optString("versionName")
-            releaseObj.has("release_version") -> releaseObj.optString("release_version")
-            else -> ""
-        }.trim()
-
-        val versionCode = when {
-            releaseObj.has("version_code") -> releaseObj.optInt("version_code", 0)
-            releaseObj.has("versionCode") -> releaseObj.optInt("versionCode", 0)
-            releaseObj.has("v_code") -> releaseObj.optInt("v_code", 0)
-            releaseObj.has("build_number") -> releaseObj.optInt("build_number", 0)
-            else -> 0
+    private fun parseSingleJsonObject(releaseObj: JsonObject, defaultChannel: String?): UpdateRelease? {
+        fun str(vararg keys: String, fallback: String = ""): String {
+            for (k in keys) {
+                val elem = releaseObj.get(k)
+                if (elem != null && !elem.isJsonNull && elem.isJsonPrimitive) return elem.asString
+            }
+            return fallback
+        }
+        fun intVal(vararg keys: String): Int {
+            for (k in keys) {
+                val elem = releaseObj.get(k)
+                if (elem != null && !elem.isJsonNull && elem.isJsonPrimitive) {
+                    return try { elem.asInt } catch (_: Exception) { elem.asString.filter { it.isDigit() }.toIntOrNull() ?: 0 }
+                }
+            }
+            return 0
+        }
+        fun boolVal(vararg keys: String): Boolean {
+            for (k in keys) {
+                val elem = releaseObj.get(k)
+                if (elem != null && !elem.isJsonNull && elem.isJsonPrimitive) {
+                    return try { elem.asBoolean } catch (_: Exception) { false }
+                }
+            }
+            return false
         }
 
+        val channel = str("channel", fallback = defaultChannel ?: "stable").trim().lowercase().ifBlank { "stable" }
+        val version = str("version_name", "version", "versionName", "release_version").trim()
+        val versionCode = intVal("version_code", "versionCode", "v_code", "build_number")
         if (versionCode <= 0 && version.isBlank()) return null
 
-        val releaseDate = when {
-            releaseObj.has("release_date") -> releaseObj.optString("release_date")
-            releaseObj.has("releaseDate") -> releaseObj.optString("releaseDate")
-            releaseObj.has("date") -> releaseObj.optString("date")
-            else -> ""
-        }.trim()
-
-        val zipUrl = when {
-            releaseObj.has("zip_url") -> releaseObj.optString("zip_url")
-            releaseObj.has("zipUrl") -> releaseObj.optString("zipUrl")
-            releaseObj.has("url") -> releaseObj.optString("url")
-            releaseObj.has("download_url") -> releaseObj.optString("download_url")
-            releaseObj.has("downloadUrl") -> releaseObj.optString("downloadUrl")
-            else -> ""
-        }.replace("\\/", "/").trim()
+        val releaseDate = str("release_date", "releaseDate", "date").trim()
+        val zipUrl = str("zip_url", "zipUrl", "url", "download_url", "downloadUrl").replace("\\/", "/").trim()
 
         return UpdateRelease(
             version = version.ifBlank { "$versionCode.0.0-RELEASE" },
             versionCode = versionCode,
             releaseDate = releaseDate,
-            size = releaseObj.optString("size", releaseObj.optString("package_size", "")).trim(),
+            size = str("size", "package_size").trim(),
             zipUrl = zipUrl,
-            changelog = releaseObj.optString("changelog", releaseObj.optString("change_log", releaseObj.optString("description", ""))).trim(),
+            changelog = str("changelog", "change_log", "description").trim(),
             channel = channel,
-            sha256 = releaseObj.optString("sha256", releaseObj.optString("checksum", "")).trim().lowercase(),
-            freeze = releaseObj.optBoolean("freeze", releaseObj.optBoolean("is_frozen", false))
+            sha256 = str("sha256", "checksum").trim().lowercase(),
+            freeze = boolVal("freeze", "is_frozen")
         )
     }
 
@@ -509,12 +610,13 @@ object OtaEngine {
             manifest.announcement?.takeIf { it.title.isNotBlank() || it.message.isNotBlank() }
         } catch (_: Exception) {
             try {
-                val root = JSONObject(jsonString)
-                if (root.has("announcement")) {
-                    val ann = root.getJSONObject("announcement")
-                    val title = ann.optString("title", ann.optString("announcement_title", "")).trim()
-                    val message = ann.optString("message", ann.optString("body", "")).trim()
-                    val date = ann.optString("date", ann.optString("release_date", "")).trim()
+                val root = JsonParser.parseString(jsonString).asJsonObject
+                val annElem = root.get("announcement")
+                if (annElem != null && annElem.isJsonObject) {
+                    val ann = annElem.asJsonObject
+                    val title = (ann.get("title") ?: ann.get("announcement_title"))?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
+                    val message = (ann.get("message") ?: ann.get("body"))?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
+                    val date = (ann.get("date") ?: ann.get("release_date"))?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
                     if (title.isNotBlank() || message.isNotBlank()) {
                         SystemAnnouncement(title = title, date = date, message = message)
                     } else null
@@ -712,7 +814,7 @@ object OtaEngine {
         val reqBuilder = Request.Builder()
             .url(url)
             .cacheControl(CacheControl.FORCE_NETWORK)
-            .header("User-Agent", "PowerOS-OTA-Client/$CURRENT_VERSION_NAME")
+            .header("User-Agent", USER_AGENT)
         if (existingLength > 0) {
             reqBuilder.header("Range", "bytes=$existingLength-")
         }
