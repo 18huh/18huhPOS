@@ -1,6 +1,6 @@
 {
-  "manifestVersion": "3.0.0",
-  "schemaVersion": "3.0",
+  "manifestVersion": "4.0.0",
+  "schemaVersion": "4.0",
   "updatedAt": "",
   "repository": "18huh/18huhPOS",
   "branch": "main",
@@ -12,6 +12,12 @@
     "devicesIndex": "devices/index.json",
     "queriesIndex": "queries/index.json",
     "rolloutPolicies": "policies/rollout-rules.json",
+    "channelStates": "channels/channel-states.json",
+    "canaryApplications": "channels/canary-applications.json",
+    "workspaces": "workspaces/workspaces.json",
+    "approvalGates": "governance/approval-gates.json",
+    "userPortal": "portals/user/README.md",
+    "developerPortal": "portals/developer/README.md",
     "legacyManifest": "updater.json"
   }
 }

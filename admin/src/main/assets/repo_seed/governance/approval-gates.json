@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "4.0",
+  "updatedAt": "",
+  "workspaceId": "default",
+  "releaseTrains": [],
+  "approvalGates": [],
+  "template": {
+    "releaseId": "",
+    "checklist": {
+      "sha256Verified": false,
+      "httpsAllowListVerified": false,
+      "rollbackMetadataReady": false,
+      "privacyPiiScrubVerified": false,
+      "releaseNotesReviewed": false
+    },
+    "signOffs": {},
+    "finalDecision": "PENDING",
+    "updatedAt": ""
+  }
+}

@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.architecture.EnterprisePortalEngines
+import com.example.core.architecture.PrivacySettings
 import com.example.core.architecture.QueryStatusV2
 import com.example.core.model.DeviceFirmwareInfo
 import com.example.core.model.SupportQuery
@@ -58,6 +60,7 @@ fun UserSupportTab(
     selectedRom: String = "",
     selectedBranch: String = "",
     selectedChannel: String = "",
+    privacySettings: PrivacySettings = PrivacySettings(),
     modifier: Modifier = Modifier
 ) {
     val g = LocalUserGlass.current
@@ -96,12 +99,17 @@ fun UserSupportTab(
                     color = g.textPrimary
                 )
             }
+            val attachDiagnostics = privacySettings.shareDiagnosticsOptIn && !privacySettings.doNotShareDiagnosticsMode
             val attachedTag = listOf(selectedDeviceId.ifBlank { deviceInfo.model }, selectedVariantId, selectedRegion, selectedSubRegion, selectedRom, selectedBranch)
                 .filter { it.isNotBlank() }.joinToString(" • ")
             Text(
-                text = "Auto-tagged context: $attachedTag",
+                text = if (attachDiagnostics) {
+                    "Auto-redacted context attached (consent ON): $attachedTag"
+                } else {
+                    "Privacy mode ON: device diagnostics omitted. Text is auto-redacted before sending."
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = g.textMuted
+                color = if (attachDiagnostics) g.textMuted else g.success
             )
 
             FlowRow(
@@ -150,21 +158,24 @@ fun UserSupportTab(
 
             Button(
                 onClick = {
+                    val scrubbedTitle = EnterprisePortalEngines.scrubPii(title.trim())
+                    val scrubbedDetails = EnterprisePortalEngines.scrubPii(details.trim())
+                    val includeMeta = privacySettings.shareDiagnosticsOptIn && !privacySettings.doNotShareDiagnosticsMode
                     viewModel.submitSupportQuery(
                         context = context,
-                        title = title,
+                        title = scrubbedTitle,
                         category = category,
-                        details = details,
-                        deviceBuild = deviceInfo.buildId,
-                        deviceId = selectedDeviceId.ifBlank { deviceInfo.model },
-                        variantId = selectedVariantId,
-                        region = selectedRegion,
-                        subRegion = selectedSubRegion,
-                        regionalRom = selectedRom,
-                        branch = selectedBranch,
+                        details = scrubbedDetails,
+                        deviceBuild = if (includeMeta) deviceInfo.buildId else "",
+                        deviceId = if (includeMeta) selectedDeviceId.ifBlank { deviceInfo.model } else "",
+                        variantId = if (includeMeta) selectedVariantId else "",
+                        region = if (includeMeta) selectedRegion else "",
+                        subRegion = if (includeMeta) selectedSubRegion else "",
+                        regionalRom = if (includeMeta) selectedRom else "",
+                        branch = if (includeMeta) selectedBranch else "",
                         channel = selectedChannel
                     )
-                    if (title.isNotBlank()) {
+                    if (scrubbedTitle.isNotBlank()) {
                         title = ""
                         details = ""
                     }

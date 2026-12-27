@@ -76,7 +76,14 @@ object OtaEngine {
     const val DEFAULT_GITHUB_API_URL = "https://api.github.com/repos/$DEFAULT_REPO_FULL/contents/$DEFAULT_MANIFEST_PATH?ref=$DEFAULT_GITHUB_BRANCH"
     const val USER_AGENT = "PowerOS-Updater/$CURRENT_VERSION_NAME"
 
-    private val LEGACY_REPOS = setOf("aara3936/PowerOS-Updater", "aara3936/PowerOS-OTA", "[NEW_USERNAME]/18huhPOS")
+    private val LEGACY_REPOS = setOf(
+        "aara3936/PowerOS-Updater",
+        "aara3936/PowerOS-OTA",
+        "18huh/aara3936",
+        "18huh/PowerOS-Updater",
+        "aara3936/18huhPOS",
+        "[NEW_USERNAME]/18huhPOS"
+    )
 
     private const val NOTIFICATION_CHANNEL_ID = "power_os_ota_channel"
     private const val NOTIFICATION_ID = 2026
@@ -166,6 +173,9 @@ object OtaEngine {
         val clean = url.trim().lowercase()
         return clean.contains("aara3936/poweros-updater") ||
             clean.contains("aara3936/poweros-ota") ||
+            clean.contains("18huh/aara3936") ||
+            clean.contains("18huh/poweros-updater") ||
+            clean.contains("aara3936/18huhpos") ||
             clean.contains("[new_username]/18huhpos")
     }
 
@@ -175,11 +185,16 @@ object OtaEngine {
         branch: String = DEFAULT_GITHUB_BRANCH
     ): Pair<String, String?> {
         val cleanCustomUrl = customManifestUrl?.trim().orEmpty()
-        if (cleanCustomUrl.isNotBlank() && !isLegacyUrl(cleanCustomUrl)) {
+        if (cleanCustomUrl.isNotBlank() &&
+            !isLegacyUrl(cleanCustomUrl) &&
+            (cleanCustomUrl.startsWith("https://", ignoreCase = true) || cleanCustomUrl.startsWith("http://127.0.0.1"))
+        ) {
             return cleanCustomUrl to null
         }
         val rawRepo = customRepo?.trim().orEmpty()
-        val repo = if (rawRepo.isBlank() || isLegacyRepo(rawRepo)) DEFAULT_REPO_FULL else rawRepo
+        val repo = if (rawRepo.isBlank() || isLegacyRepo(rawRepo) || rawRepo.contains("aara3936", ignoreCase = true)) {
+            DEFAULT_REPO_FULL
+        } else rawRepo
         val cleanBranch = branch.trim().ifBlank { DEFAULT_GITHUB_BRANCH }
         val rawUrl = "https://raw.githubusercontent.com/$repo/$cleanBranch/$DEFAULT_MANIFEST_PATH"
         val apiUrl = "https://api.github.com/repos/$repo/contents/$DEFAULT_MANIFEST_PATH?ref=$cleanBranch"
@@ -356,45 +371,54 @@ object OtaEngine {
     }
 
     private fun fetchRemoteManifest(baseUrl: String): FetchOutcome {
-        return try {
-            val timestamp = System.currentTimeMillis()
-            val rand = (1000..9999).random()
-            val sep = if (baseUrl.contains("?")) "&" else "?"
-            val noCacheUrl = "$baseUrl${sep}nocache=$timestamp&rand=$rand"
+        val maxAttempts = 2
+        var lastOutcome = FetchOutcome("GitHub Raw", baseUrl, 0, "", "Unable to reach update server")
+        for (attempt in 1..maxAttempts) {
+            try {
+                val timestamp = System.currentTimeMillis()
+                val rand = (1000..9999).random()
+                val sep = if (baseUrl.contains("?")) "&" else "?"
+                val noCacheUrl = "$baseUrl${sep}nocache=$timestamp&rand=$rand"
 
-            val request = Request.Builder()
-                .url(noCacheUrl)
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .header("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
-                .header("Pragma", "no-cache")
-                .header("Expires", "0")
-                .header("Accept", "application/json, text/plain, */*")
-                .header("User-Agent", USER_AGENT)
-                .build()
+                val request = Request.Builder()
+                    .url(noCacheUrl)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
+                    .header("Pragma", "no-cache")
+                    .header("Expires", "0")
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("User-Agent", USER_AGENT)
+                    .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string()?.trim().orEmpty()
-                    if (body.isNotBlank()) {
-                        FetchOutcome("GitHub Raw", baseUrl, response.code, body)
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val body = response.body?.string()?.trim().orEmpty()
+                        return if (body.isNotBlank()) {
+                            FetchOutcome("GitHub Raw", baseUrl, response.code, body)
+                        } else {
+                            FetchOutcome("GitHub Raw", baseUrl, response.code, "", "GitHub Raw returned an empty updater.json")
+                        }
                     } else {
-                        FetchOutcome("GitHub Raw", baseUrl, response.code, "", "GitHub Raw returned an empty updater.json")
+                        val err = describeHttpFailure("GitHub Raw", response.code, response.message)
+                        logWarn(err)
+                        lastOutcome = FetchOutcome("GitHub Raw", baseUrl, response.code, "", err)
+                        if (response.code !in 500..599) return lastOutcome
                     }
-                } else {
-                    val err = describeHttpFailure("GitHub Raw", response.code, response.message)
-                    logWarn(err)
-                    FetchOutcome("GitHub Raw", baseUrl, response.code, "", err)
                 }
+            } catch (e: IllegalArgumentException) {
+                val err = "Malformed manifest URL: $baseUrl"
+                logError(err, e)
+                return FetchOutcome("GitHub Raw", baseUrl, 0, "", err)
+            } catch (e: Exception) {
+                val err = "Network error fetching raw manifest: ${e.localizedMessage ?: e.message ?: "Connection failed"}"
+                logError(err, e)
+                lastOutcome = FetchOutcome("GitHub Raw", baseUrl, 0, "", err)
             }
-        } catch (e: IllegalArgumentException) {
-            val err = "Malformed manifest URL: $baseUrl"
-            logError(err, e)
-            FetchOutcome("GitHub Raw", baseUrl, 0, "", err)
-        } catch (e: Exception) {
-            val err = "Network error fetching raw manifest: ${e.localizedMessage ?: e.message ?: "Connection failed"}"
-            logError(err, e)
-            FetchOutcome("GitHub Raw", baseUrl, 0, "", err)
+            if (attempt < maxAttempts) {
+                try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
+            }
         }
+        return lastOutcome
     }
 
     private fun fetchGithubApiManifest(apiUrl: String): FetchOutcome {
@@ -698,6 +722,10 @@ object OtaEngine {
         client: OkHttpClient = httpClient,
         onProgress: ((progress: Int, speedText: String, etaText: String, isResuming: Boolean) -> Unit)? = null
     ): DownloadResult = withContext(Dispatchers.IO) {
+        val cleanUrl = release.zipUrl.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://127.0.0.1")) {
+            return@withContext DownloadResult.Error("Blocked insecure download URL (HTTPS required)")
+        }
         var existingLength = if (targetFile.exists()) targetFile.length() else 0L
         val resumingAttempt = existingLength > 0
 

@@ -92,7 +92,8 @@ fun AdminReleaseStudioTab(
     activeRole: TeamRole,
     auditTrail: List<AuditLogEntry>,
     onAuditEvent: (AuditLogEntry) -> Unit,
-    onPublished: (PublishResult.Success) -> Unit
+    onPublished: (PublishResult.Success) -> Unit,
+    channelOpsSlot: (@Composable () -> Unit)? = null
 ) {
     val g = LocalAdminGlass.current
     val context = LocalContext.current
@@ -191,7 +192,7 @@ fun AdminReleaseStudioTab(
     val riskFindings = remember(draftPayload, queriesV2, policy, simulatedFailRatio) {
         AdminOfflineEngines.detectRisks(draftPayload, queriesV2, policy, failedInstallRatio = simulatedFailRatio.toDouble())
     }
-    val schemaIssues = remember(draftPayload) { AdminOfflineEngines.validateRelease(draftPayload) }
+    val schemaIssues = remember(draftPayload, repo) { AdminOfflineEngines.validateRelease(draftPayload, expectedRepo = repo) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -213,6 +214,9 @@ fun AdminReleaseStudioTab(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Persistent always-accessible Beta & Canary Channel Controls
+        channelOpsSlot?.invoke()
+
         // What, When, Which Type header
         AdminSectionCard(borderColor = g.primary.copy(alpha = 0.55f)) {
             Text("RELEASE STUDIO • WHAT, WHEN & TYPE", style = MaterialTheme.typography.labelSmall, color = g.primary)

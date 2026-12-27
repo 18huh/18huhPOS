@@ -99,7 +99,7 @@ class PowerOsUpdaterTest {
         assertEquals("2.2.0-RELEASE", release?.version)
         assertEquals(220, release?.versionCode)
         assertEquals("https://github.com/18huh/18huhPOS/releases/download/v2.2.0/update.zip", release?.zipUrl)
-        assertTrue(release!!.versionCode > com.example.core.engine.OtaEngine.CURRENT_VERSION_CODE)
+        assertTrue(requireNotNull(release).versionCode > com.example.core.engine.OtaEngine.CURRENT_VERSION_CODE)
     }
 
     @Test
@@ -191,7 +191,7 @@ class PowerOsUpdaterTest {
         assertEquals("2.3.0-RELEASE", release?.version)
         assertEquals(230, release?.versionCode)
         assertEquals("https://github.com/18huh/18huhPOS/releases/download/v2.3.0/update.zip", release?.zipUrl)
-        assertTrue(repo.isUpdateAvailable(release!!))
+        assertTrue(repo.isUpdateAvailable(requireNotNull(release)))
     }
 
     @Test

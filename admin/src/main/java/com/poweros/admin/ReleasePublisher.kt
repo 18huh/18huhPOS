@@ -98,11 +98,19 @@ class ReleasePublisher(
         const val DEFAULT_RAW_BASE_MAIN = "$GITHUB_RAW_BASE/$DEFAULT_REPO/$DEFAULT_BRANCH/"
         const val ACTION_OTA_SYNC = "com.poweros.updater.ACTION_OTA_SYNC"
 
-        private val LEGACY_REPOS = setOf("aara3936/PowerOS-Updater", "aara3936/PowerOS-OTA", "[NEW_USERNAME]/18huhPOS")
+        private val LEGACY_REPOS = setOf(
+            "aara3936/PowerOS-Updater",
+            "aara3936/PowerOS-OTA",
+            "18huh/aara3936",
+            "18huh/PowerOS-Updater",
+            "aara3936/18huhPOS",
+            "[NEW_USERNAME]/18huhPOS"
+        )
 
         fun isLegacyRepo(repo: String): Boolean {
             val clean = repo.trim().removeSuffix("/")
-            return LEGACY_REPOS.any { it.equals(clean, ignoreCase = true) }
+            return LEGACY_REPOS.any { it.equals(clean, ignoreCase = true) } ||
+                clean.contains("aara3936", ignoreCase = true)
         }
 
         fun releasesDownloadBase(repo: String = DEFAULT_REPO): String =
@@ -223,7 +231,7 @@ class ReleasePublisher(
         val expectedPrefix = releasesDownloadBase(repo)
         val genericGithubAsset = clean.startsWith("https://github.com/") && clean.contains("/releases/download/")
         if (clean.startsWith(expectedPrefix) || genericGithubAsset) return true
-        if (allowAnyHttps && (clean.startsWith("https://") || clean.startsWith("http://"))) return true
+        if (allowAnyHttps && (clean.startsWith("https://", ignoreCase = true) || clean.startsWith("http://127.0.0.1"))) return true
         return false
     }
 
@@ -539,8 +547,8 @@ class ReleasePublisher(
      */
     suspend fun checkAssetUrl(url: String): AssetCheckResult = withContext(Dispatchers.IO) {
         val clean = url.trim().replace("\\/", "/")
-        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
-            return@withContext AssetCheckResult(false, 0, 0L, "Invalid", "URL must start with http:// or https://", 0L)
+        if (!clean.startsWith("https://", ignoreCase = true) && !clean.startsWith("http://127.0.0.1")) {
+            return@withContext AssetCheckResult(false, 0, 0L, "Invalid", "Download URL must use HTTPS", 0L)
         }
         val start = System.currentTimeMillis()
         try {

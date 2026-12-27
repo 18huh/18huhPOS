@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.poweros.admin.ReleasePublisher
 import com.poweros.admin.TeamRole
+import com.poweros.admin.architecture.AdminEnterpriseEngines
 import com.poweros.admin.architecture.AdminOfflineEngines
 import com.poweros.admin.architecture.DeviceProfile
 import com.poweros.admin.architecture.ModularReleasePayload
@@ -289,11 +290,21 @@ private fun AdminQueryCardV2(
     val scopePath = listOf(query.deviceId, query.variantId, query.regionTag, query.subRegionTag, query.regionalRom, query.branchTag)
         .filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "Unscoped" }
 
+    val sla = remember(query.severity, statusObj) {
+        AdminEnterpriseEngines.assessSla(query.severity, statusObj, ageHours = if (statusObj == QueryStatusV2.NEW) 2 else 12)
+    }
+    val (slaFg, slaBg) = when {
+        sla.isBreached -> g.danger to g.dangerSoft
+        sla.isAtRisk -> g.warning to g.warningSoft
+        else -> g.teal to g.tealSoft
+    }
+
     AdminSectionCard(borderColor = sevFg.copy(alpha = 0.5f)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(query.queryId, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = g.primary)
             StatusPill(query.severity.uppercase(), sevFg, sevBg)
             StatusPill(statusObj.label.uppercase(), g.primary, g.primarySoft)
+            StatusPill(sla.label, slaFg, slaBg)
             if (query.channel.isNotBlank()) ChannelPill(query.channel)
         }
         Text(query.title, style = MaterialTheme.typography.titleMedium, color = g.textPrimary)
@@ -335,6 +346,14 @@ private fun AdminQueryCardV2(
                     DropdownMenuItem(text = { Text("${rule.policyId} (${rule.scopeType})") }, onClick = { draftPolicy = rule.policyId; policyExpanded = false })
                 }
             }
+            OutlinedButton(
+                onClick = {
+                    val hotfix = releases.firstOrNull { it.releaseType.equals("hotfix", true) || it.channel.equals("hotfix", true) }
+                    draftRelease = hotfix?.releaseId ?: "hotfix-pending"
+                    draftStatus = QueryStatusV2.PLANNED.key
+                },
+                modifier = Modifier.height(48.dp)
+            ) { Text("Link Hotfix") }
             Button(
                 onClick = {
                     onSave(

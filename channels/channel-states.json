@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "4.0",
+  "updatedAt": "",
+  "workspaceId": "default",
+  "channels": [
+    {
+      "channelId": "stable",
+      "displayName": "Stable",
+      "lifecycleState": "ON",
+      "stopNewEnrollments": false,
+      "pauseNewDownloads": false,
+      "archiveRetired": false,
+      "requireApplicationGate": false,
+      "shutdownNotice": "",
+      "formQuestions": []
+    },
+    {
+      "channelId": "beta",
+      "displayName": "Beta",
+      "lifecycleState": "ON",
+      "stopNewEnrollments": false,
+      "pauseNewDownloads": false,
+      "archiveRetired": false,
+      "requireApplicationGate": false,
+      "shutdownNotice": "",
+      "formQuestions": []
+    },
+    {
+      "channelId": "canary",
+      "displayName": "Canary",
+      "lifecycleState": "PAUSE",
+      "stopNewEnrollments": false,
+      "pauseNewDownloads": true,
+      "archiveRetired": false,
+      "requireApplicationGate": true,
+      "shutdownNotice": "Canary builds require approved cohort access.",
+      "formQuestions": [
+        {
+          "id": "q-build-notes",
+          "label": "Current build notes and testing environment",
+          "fieldType": "multiline",
+          "required": true
+        },
+        {
+          "id": "q-backup-confirm",
+          "label": "I understand pre-release builds require full data backups.",
+          "fieldType": "checkbox",
+          "required": true
+        }
+      ]
+    }
+  ]
+}

@@ -83,10 +83,20 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import com.example.core.architecture.ApplicationStatus
+import com.example.core.architecture.ChannelControlConfig
+import com.example.core.architecture.ChannelStatesDocument
 import com.example.core.architecture.DeviceEvalContext
 import com.example.core.architecture.EligibilityEngine
 import com.example.core.architecture.ModularReleasePayload
 import com.example.core.architecture.ModularRepoSnapshot
+import com.example.core.architecture.PrivacySettings
+import com.example.core.architecture.UserCanaryApplicationState
 import com.example.core.engine.OtaEngine
 import com.example.core.model.AppEngineState
 import com.example.core.model.DeviceFirmwareInfo
@@ -96,6 +106,8 @@ import com.example.core.model.SystemUpdateStatus
 import com.example.core.model.UpdateRelease
 import com.example.core.persistence.OtaStateStore
 import com.example.viewmodel.MainViewModel
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -133,6 +145,106 @@ fun PowerOsPortalScreen(
     var selectedRom by remember { mutableStateOf("") }
     var selectedBranch by remember { mutableStateOf("") }
     var currentBuildText by remember { mutableStateOf(deviceInfo.buildId) }
+
+    // v4.0 Enterprise persisted state: channel controls, Canary app status, consent diagnostics
+    val v4Prefs = remember { context.getSharedPreferences("poweros_portal_v4_prefs", Context.MODE_PRIVATE) }
+    val gson = remember { Gson() }
+    var channelConfigs by remember {
+        val raw = v4Prefs.getString("key_channels_v4", null)
+        val parsed = runCatching {
+            if (raw.isNullOrBlank()) null
+            else gson.fromJson<List<ChannelControlConfig>>(raw, object : TypeToken<List<ChannelControlConfig>>() {}.type)
+        }.getOrNull()
+        mutableStateOf(parsed?.takeIf { it.isNotEmpty() } ?: ChannelStatesDocument.defaultChannels())
+    }
+    var canaryAppState by remember {
+        val raw = v4Prefs.getString("key_canary_app_v4", null)
+        val parsed = runCatching {
+            if (raw.isNullOrBlank()) null
+            else gson.fromJson(raw, UserCanaryApplicationState::class.java)
+        }.getOrNull()
+        mutableStateOf(parsed ?: UserCanaryApplicationState())
+    }
+    var privacySettings by remember {
+        val raw = v4Prefs.getString("key_privacy_v4", null)
+        val parsed = runCatching {
+            if (raw.isNullOrBlank()) null
+            else gson.fromJson(raw, PrivacySettings::class.java)
+        }.getOrNull()
+        mutableStateOf(parsed ?: PrivacySettings())
+    }
+
+    fun persistChannels(updated: List<ChannelControlConfig>) {
+        channelConfigs = updated
+        runCatching { v4Prefs.edit().putString("key_channels_v4", gson.toJson(updated)).apply() }
+    }
+
+    fun persistCanaryApp(updated: UserCanaryApplicationState) {
+        canaryAppState = updated
+        runCatching { v4Prefs.edit().putString("key_canary_app_v4", gson.toJson(updated)).apply() }
+    }
+
+    fun persistPrivacy(updated: PrivacySettings) {
+        privacySettings = updated
+        runCatching { v4Prefs.edit().putString("key_privacy_v4", gson.toJson(updated)).apply() }
+    }
+
+    val latestChannels by rememberUpdatedState(channelConfigs)
+    val latestCanaryApp by rememberUpdatedState(canaryAppState)
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    "com.example.updater.ACTION_CHANNEL_STATE" -> {
+                        val channelId = intent.getStringExtra("extra_channel_id").orEmpty().trim()
+                        if (channelId.isBlank()) return
+                        val updatedCfg = ChannelControlConfig(
+                            channelId = channelId,
+                            displayName = intent.getStringExtra("extra_display_name").orEmpty().ifBlank { channelId.replaceFirstChar { it.uppercase() } },
+                            lifecycleState = intent.getStringExtra("extra_lifecycle_state").orEmpty().ifBlank { "ON" },
+                            stopNewEnrollments = intent.getBooleanExtra("extra_stop_enrollments", false),
+                            pauseNewDownloads = intent.getBooleanExtra("extra_pause_downloads", false),
+                            archiveRetired = intent.getBooleanExtra("extra_archive_retired", false),
+                            requireApplicationGate = intent.getBooleanExtra("extra_require_gate", false),
+                            shutdownNotice = intent.getStringExtra("extra_shutdown_notice").orEmpty(),
+                            formQuestions = latestChannels.firstOrNull { it.channelId.equals(channelId, ignoreCase = true) }?.formQuestions.orEmpty()
+                        )
+                        val exists = latestChannels.any { it.channelId.equals(channelId, ignoreCase = true) }
+                        val nextList = if (exists) {
+                            latestChannels.map { if (it.channelId.equals(channelId, ignoreCase = true)) updatedCfg else it }
+                        } else {
+                            latestChannels + updatedCfg
+                        }
+                        persistChannels(nextList)
+                    }
+                    "com.example.updater.ACTION_CANARY_APP_UPDATE" -> {
+                        val appId = intent.getStringExtra("extra_app_id").orEmpty().trim()
+                        if (appId.isBlank() || (latestCanaryApp.applicationId.isNotBlank() && latestCanaryApp.applicationId != appId)) return
+                        persistCanaryApp(
+                            latestCanaryApp.copy(
+                                applicationId = appId,
+                                status = intent.getStringExtra("extra_status").orEmpty().ifBlank { latestCanaryApp.status },
+                                cohortId = intent.getStringExtra("extra_cohort_id").orEmpty(),
+                                linkedReleaseId = intent.getStringExtra("extra_release_id").orEmpty(),
+                                reviewNote = intent.getStringExtra("extra_review_note").orEmpty()
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction("com.example.updater.ACTION_CHANNEL_STATE")
+            addAction("com.example.updater.ACTION_CANARY_APP_UPDATE")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
 
     BackHandler(enabled = activeTab != UserDestination.UPDATES) {
         activeTab = UserDestination.UPDATES
@@ -257,6 +369,35 @@ fun PowerOsPortalScreen(
                             onBuildChanged = { currentBuildText = it },
                             optedInChannels = optedInChannels,
                             isLoadingCatalog = isLoadingCatalog,
+                            channelConfigs = channelConfigs,
+                            canaryAppState = canaryAppState,
+                            onSubmitCanaryApplication = { handle, notes, agreed ->
+                                val appId = "APP-${System.currentTimeMillis() % 1_000_000L}"
+                                val ts = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+                                persistCanaryApp(
+                                    UserCanaryApplicationState(
+                                        applicationId = appId,
+                                        status = ApplicationStatus.PENDING.key,
+                                        submittedAt = ts
+                                    )
+                                )
+                                runCatching {
+                                    val includeMeta = privacySettings.shareDiagnosticsOptIn && !privacySettings.doNotShareDiagnosticsMode
+                                    val intent = Intent("com.poweros.admin.ACTION_CANARY_APPLICATION").apply {
+                                        setPackage("com.poweros.admin")
+                                        putExtra("extra_app_id", appId)
+                                        putExtra("extra_handle", handle)
+                                        putExtra("extra_device_id", if (includeMeta) selectedDeviceId.ifBlank { deviceInfo.model } else "")
+                                        putExtra("extra_variant_id", if (includeMeta) selectedVariantId else "")
+                                        putExtra("extra_branch", if (includeMeta) selectedBranch else "")
+                                        putExtra("extra_build", if (includeMeta) currentBuildText else "")
+                                        putExtra("extra_notes", notes)
+                                        putExtra("extra_agreement", agreed)
+                                    }
+                                    context.sendBroadcast(intent)
+                                }
+                                Toast.makeText(context, "Canary application submitted ($appId)", Toast.LENGTH_SHORT).show()
+                            },
                             viewModel = viewModel,
                             onOpenHistory = { activeTab = UserDestination.HISTORY },
                             onOpenSupport = { activeTab = UserDestination.SUPPORT },
@@ -280,13 +421,24 @@ fun PowerOsPortalScreen(
                             selectedSubRegion = selectedSubRegion,
                             selectedRom = selectedRom,
                             selectedBranch = selectedBranch,
-                            selectedChannel = uiState.currentChannel.tag
+                            selectedChannel = uiState.currentChannel.tag,
+                            privacySettings = privacySettings
                         )
                         UserDestination.SETTINGS -> UserSettingsTab(
                             uiState = uiState,
                             viewModel = viewModel,
                             isDarkTheme = isDarkTheme,
-                            onToggleTheme = onToggleTheme
+                            onToggleTheme = onToggleTheme,
+                            privacySettings = privacySettings,
+                            onUpdatePrivacy = { persistPrivacy(it) },
+                            onClearLocalCache = {
+                                viewModel.clearDownloadedPackage(context)
+                                v4Prefs.edit().clear().apply()
+                                channelConfigs = ChannelStatesDocument.defaultChannels()
+                                canaryAppState = UserCanaryApplicationState()
+                                privacySettings = PrivacySettings()
+                                Toast.makeText(context, "Local cache & consent settings cleared", Toast.LENGTH_SHORT).show()
+                            }
                         )
                     }
                 }
@@ -316,6 +468,9 @@ private fun UserUpdatesTab(
     onBuildChanged: (String) -> Unit,
     optedInChannels: Set<String>,
     isLoadingCatalog: Boolean,
+    channelConfigs: List<ChannelControlConfig>,
+    canaryAppState: UserCanaryApplicationState,
+    onSubmitCanaryApplication: (handle: String, notes: String, agreementAccepted: Boolean) -> Unit,
     viewModel: MainViewModel,
     onOpenHistory: () -> Unit,
     onOpenSupport: () -> Unit,
@@ -674,6 +829,13 @@ private fun UserUpdatesTab(
                 }
             }
         }
+
+        // Plain-language Channel Status & Canary Application Gate
+        UserChannelGateCard(
+            channels = channelConfigs,
+            canaryAppState = canaryAppState,
+            onSubmitApplication = onSubmitCanaryApplication
+        )
 
         // Hero OTA Status Card
         val latest = uiState.latestRelease

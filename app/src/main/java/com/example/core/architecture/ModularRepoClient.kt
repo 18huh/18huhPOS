@@ -130,17 +130,40 @@ object ModularRepoClient {
         )
     }
 
-    private fun fetchText(url: String): String? = runCatching {
-        val sep = if (url.contains("?")) "&" else "?"
-        val req = Request.Builder()
-            .url("$url${sep}t=${System.currentTimeMillis()}")
-            .cacheControl(CacheControl.FORCE_NETWORK)
-            .header("User-Agent", OtaEngine.USER_AGENT)
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (resp.isSuccessful) resp.body?.string()?.trim()?.takeIf { it.isNotBlank() } else null
+    private fun fetchText(url: String): String? {
+        if (!EnterprisePortalEngines.isAllowedHttpsUrl(url)) return null
+        for (attempt in 1..2) {
+            val result = runCatching {
+                val sep = if (url.contains("?")) "&" else "?"
+                val req = Request.Builder()
+                    .url("$url${sep}t=${System.currentTimeMillis()}")
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("Accept", "application/json, text/plain")
+                    .header("User-Agent", OtaEngine.USER_AGENT)
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (resp.code in 500..599) return@runCatching null to true
+                        return@runCatching null to false
+                    }
+                    val body = resp.body?.string()?.trim().orEmpty()
+                    if (body.isBlank() || body.toByteArray(Charsets.UTF_8).size > 512 * 1024) {
+                        return@runCatching null to false
+                    }
+                    if (EnterprisePortalEngines.parseSafeJson(body).isFailure) {
+                        return@runCatching null to false
+                    }
+                    body to false
+                }
+            }.getOrElse { null to true }
+            if (result.first != null) return result.first
+            if (!result.second) return null
+            if (attempt < 2) {
+                try { Thread.sleep(200L) } catch (_: InterruptedException) { return null }
+            }
         }
-    }.getOrNull()
+        return null
+    }
 
     fun loadBundledSeed(context: Context): ModularRepoSnapshot = runCatching {
         val am = context.assets

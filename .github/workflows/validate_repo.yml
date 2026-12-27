@@ -1,0 +1,109 @@
+name: Validate 18huhPOS Repository & Schemas
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '**/*.json'
+      - 'registry/**'
+      - 'devices/**'
+      - 'policies/**'
+      - 'releases/**'
+      - 'channels/**'
+      - 'queries/**'
+      - 'workspaces/**'
+      - 'governance/**'
+      - 'portals/**'
+      - '.github/workflows/validate_repo.yml'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-json-and-hygiene:
+    name: Validate JSON, URLs & Folder Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Safe Repository & JSON Validator
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          skip_dirs = {".git", ".gradle", "build", ".kotlin", "node_modules"}
+          required_dirs = [
+              "registry",
+              "devices",
+              "policies",
+              "releases",
+              "channels",
+              "queries",
+              "workspaces",
+              "governance",
+              "portals/user",
+              "portals/developer",
+          ]
+
+          warnings = []
+          errors = []
+
+          for d in required_dirs:
+              if not os.path.isdir(d):
+                  warnings.append(f"Optional/placeholder directory missing: {d}")
+
+          # Flag artifact-named directories (e.g., developer.apk/)
+          for root, dirs, _ in os.walk("."):
+              dirs[:] = [d for d in dirs if d not in skip_dirs]
+              for d in dirs:
+                  if any(d.lower().endswith(ext) for ext in (".apk", ".aab", ".zip", ".jar")):
+                      errors.append(f"Artifact-named directory forbidden: {os.path.join(root, d)} (upload binaries to GitHub Releases)")
+
+          stale_re = re.compile(r'(aara3936|\[NEW_USERNAME\]|PowerOS-Updater/releases|PowerOS-OTA)', re.IGNORECASE)
+          insecure_http_re = re.compile(r'http://(?!127\.0\.0\.1|localhost)', re.IGNORECASE)
+
+          json_count = 0
+          for root, dirs, files in os.walk("."):
+              dirs[:] = [d for d in dirs if d not in skip_dirs]
+              for f in sorted(files):
+                  if not f.endswith(".json"):
+                      continue
+                  path = os.path.join(root, f)
+                  if not os.path.isfile(path):
+                      continue
+                  json_count += 1
+                  raw = open(path, encoding="utf-8", errors="ignore").read()
+                  if not raw.strip():
+                      warnings.append(f"Empty JSON placeholder skipped: {path}")
+                      continue
+                  try:
+                      json.loads(raw)
+                  except Exception as exc:
+                      errors.append(f"Malformed JSON: {path} -> {exc}")
+                      continue
+                  if "\\/" in raw:
+                      errors.append(f"Escaped slash '\\/' found in {path}")
+                  if stale_re.search(raw):
+                      errors.append(f"Stale repository/owner reference found in {path}")
+                  if insecure_http_re.search(raw):
+                      errors.append(f"Non-HTTPS URL found in {path}")
+
+          print(f"Validated {json_count} JSON file(s). Warnings: {len(warnings)}. Errors: {len(errors)}.")
+          for w in warnings:
+              print(f"WARN: {w}")
+          for e in errors:
+              print(f"ERROR: {e}")
+
+          if errors:
+              sys.exit(1)
+          PY

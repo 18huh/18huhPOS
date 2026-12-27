@@ -516,8 +516,13 @@ class MainViewModel(
     }
 
     fun updateManifestOverrides(repo: String, manifestUrl: String, context: Context) {
-        val cleanRepo = repo.trim().ifBlank { OtaEngine.DEFAULT_REPO_FULL }
-        val cleanUrl = manifestUrl.trim()
+        // User Portal is locked to the single authoritative repository (read & download only).
+        val cleanRepo = OtaEngine.DEFAULT_REPO_FULL
+        val cleanUrl = manifestUrl.trim().takeIf {
+            it.isNotBlank() &&
+                !OtaEngine.isLegacyUrl(it) &&
+                it.startsWith("https://raw.githubusercontent.com/${OtaEngine.DEFAULT_REPO_FULL}/", ignoreCase = true)
+        }.orEmpty()
         OtaStateStore.saveManifestOverrides(context, cleanRepo, cleanUrl)
         _uiState.value = _uiState.value.copy(
             customRepo = cleanRepo,

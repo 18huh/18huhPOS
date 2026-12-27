@@ -123,8 +123,14 @@ class EndToEndOtaPipelineTest {
         assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedRaw)
         val (migratedPlaceholder, _) = OtaEngine.resolveManifestUrls(customRepo = "[NEW_USERNAME]/18huhPOS")
         assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedPlaceholder)
+        val (migratedMixed, _) = OtaEngine.resolveManifestUrls(customRepo = "18huh/aara3936")
+        assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedMixed)
+        val (migratedMixed2, _) = OtaEngine.resolveManifestUrls(customRepo = "aara3936/18huhPOS")
+        assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedMixed2)
         val (migratedUrl, _) = OtaEngine.resolveManifestUrls(customManifestUrl = "https://raw.githubusercontent.com/aara3936/PowerOS-OTA/main/updater.json")
         assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, migratedUrl)
+        val (rejectedHttp, _) = OtaEngine.resolveManifestUrls(customManifestUrl = "http://insecure.example/updater.json")
+        assertEquals(OtaEngine.DEFAULT_GITHUB_RAW_URL, rejectedHttp)
     }
 
     @Test

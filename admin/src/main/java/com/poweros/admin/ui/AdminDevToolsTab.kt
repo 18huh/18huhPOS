@@ -78,7 +78,8 @@ fun AdminDevToolsTab(
     manifest: UpdaterManifest,
     syncStatusLabel: String = "SYNCED",
     onConfigSaved: (repo: String, branch: String, manifestPath: String, token: String) -> Unit,
-    onManifestUpdated: (UpdaterManifest, String) -> Unit
+    onManifestUpdated: (UpdaterManifest, String) -> Unit,
+    enterpriseOpsSlot: (@Composable () -> Unit)? = null
 ) {
     val g = LocalAdminGlass.current
     val context = LocalContext.current
@@ -449,6 +450,9 @@ fun AdminDevToolsTab(
                 Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) g.success else g.danger)
             }
         }
+
+        // Enterprise Operations Suite (Workspaces, Roles, Trains, Go/No-Go, Exports)
+        enterpriseOpsSlot?.invoke()
 
         // API Console Logs
         AdminSectionCard {

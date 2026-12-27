@@ -90,7 +90,7 @@ class AdminE2ETest {
                         HttpResp(401, """{"message":"Unauthorized"}""".toByteArray())
                     } else {
                         val payload = gson.fromJson(req.body, JsonObject::class.java)
-                        storedManifestJson = payload.get("content").asString.decodeBase64()!!.utf8()
+                        storedManifestJson = requireNotNull(payload.get("content").asString.decodeBase64()).utf8()
                         storedSha = "sha-commit-${System.currentTimeMillis()}"
                         HttpResp(200, """{"commit":{"sha":"commit-abc1234567"}}""".toByteArray(), mapOf("Content-Type" to "application/json"))
                     }
@@ -131,6 +131,9 @@ class AdminE2ETest {
         assertEquals("https://raw.githubusercontent.com/18huh/18huhPOS/main/", ReleasePublisher.DEFAULT_RAW_BASE_MAIN)
         assertTrue(ReleasePublisher.isLegacyRepo("aara3936/PowerOS-Updater"))
         assertTrue(ReleasePublisher.isLegacyRepo("aara3936/PowerOS-OTA"))
+        assertTrue(ReleasePublisher.isLegacyRepo("18huh/aara3936"))
+        assertTrue(ReleasePublisher.isLegacyRepo("18huh/PowerOS-Updater"))
+        assertTrue(ReleasePublisher.isLegacyRepo("aara3936/18huhPOS"))
         assertTrue(ReleasePublisher.isLegacyRepo("[NEW_USERNAME]/18huhPOS"))
     }
 

@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.architecture.PrivacySettings
 import com.example.core.engine.OtaEngine
 import com.example.core.model.AppEngineState
 import com.example.core.security.NativeSecurityBridge
@@ -66,14 +67,15 @@ fun UserSettingsTab(
     viewModel: MainViewModel,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
+    privacySettings: PrivacySettings = PrivacySettings(),
+    onUpdatePrivacy: (PrivacySettings) -> Unit = {},
+    onClearLocalCache: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val g = LocalUserGlass.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var repoInput by remember(uiState.customRepo) { mutableStateOf(uiState.customRepo) }
-    var customUrlInput by remember(uiState.customManifestUrl) { mutableStateOf(uiState.customManifestUrl) }
     var localVerifyResult by remember { mutableStateOf<String?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -283,48 +285,51 @@ fun UserSettingsTab(
 
             HorizontalDivider(color = g.borderSubtle)
 
-            Text("ENDPOINT OVERRIDE", style = MaterialTheme.typography.labelSmall, color = g.textMuted)
-            OutlinedTextField(
-                value = repoInput,
-                onValueChange = { repoInput = it },
-                label = { Text("GitHub Repository (owner/repo)") },
-                placeholder = { Text(OtaEngine.DEFAULT_REPO_FULL) },
-                singleLine = true,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            )
-            OutlinedTextField(
-                value = customUrlInput,
-                onValueChange = { customUrlInput = it },
-                label = { Text("Custom updater.json URL (optional)") },
-                placeholder = { Text(OtaEngine.DEFAULT_GITHUB_RAW_URL) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { viewModel.updateManifestOverrides(repoInput, customUrlInput, context) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = g.accent)
-                ) {
-                    Text("Save & Sync", fontWeight = FontWeight.SemiBold)
-                }
-                TextButton(
-                    onClick = {
-                        repoInput = OtaEngine.DEFAULT_REPO_FULL
-                        customUrlInput = ""
-                        viewModel.updateManifestOverrides(OtaEngine.DEFAULT_REPO_FULL, "", context)
-                    },
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Text("Reset Default")
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("ACCESS BOUNDARY", style = MaterialTheme.typography.labelSmall, color = g.textMuted)
+                GlassPill("READ & DOWNLOAD ONLY", g.success, g.successSoft)
+            }
+            Surface(
+                color = g.codeBg,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("user_portal_source_lock_card")
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    DiagRow("Authoritative Repo", OtaEngine.DEFAULT_REPO_URL)
+                    DiagRow("Branch", OtaEngine.DEFAULT_GITHUB_BRANCH)
+                    DiagRow("Allowed Actions", "Read • Verify • Download")
+                    DiagRow("Submissions", "Canary Form & Query Only")
                 }
             }
+            Text(
+                text = "This portal is locked to ${OtaEngine.DEFAULT_REPO_FULL} (${OtaEngine.DEFAULT_GITHUB_BRANCH}). Repository writes, policy edits, and channel toggles are disabled here and restricted to Developer Mode.",
+                style = MaterialTheme.typography.bodySmall,
+                color = g.textSecondary
+            )
+            OutlinedButton(
+                onClick = { viewModel.updateManifestOverrides(OtaEngine.DEFAULT_REPO_FULL, "", context) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("user_reset_authoritative_source_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Re-Verify Default Source (${OtaEngine.DEFAULT_REPO_FULL})")
+            }
         }
+
+        // Consent-based Privacy & Diagnostics Card
+        UserPrivacyDiagnosticsCard(
+            privacySettings = privacySettings,
+            onUpdatePrivacy = onUpdatePrivacy,
+            onClearLocalCache = onClearLocalCache ?: { viewModel.clearDownloadedPackage(context) }
+        )
 
         // Local Package Verifier + Storage Cleanup
         FrostedCard {

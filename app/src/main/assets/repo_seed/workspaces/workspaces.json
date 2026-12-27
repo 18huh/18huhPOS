@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "4.0",
+  "updatedAt": "",
+  "workspaces": [
+    {
+      "workspaceId": "default",
+      "displayName": "Primary Release Workspace",
+      "repoFull": "18huh/18huhPOS",
+      "branch": "main",
+      "brandingTag": "PowerOS",
+      "isolationNote": "Scoped registry, policies, channels, and queries stay isolated per workspace."
+    }
+  ]
+}

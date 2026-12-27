@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "4.0",
+  "updatedAt": "",
+  "workspaceId": "default",
+  "applications": [],
+  "template": {
+    "applicationId": "APP-TEMPLATE",
+    "workspaceId": "default",
+    "applicantHandle": "",
+    "deviceId": "",
+    "variantId": "",
+    "regionPath": [],
+    "branchTag": "",
+    "buildString": "",
+    "answers": {},
+    "agreementAccepted": false,
+    "status": "PENDING",
+    "cohortId": "",
+    "linkedReleaseId": "",
+    "reviewNote": "",
+    "createdAt": ""
+  }
+}

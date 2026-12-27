@@ -58,17 +58,32 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.poweros.admin.architecture.AdminEnterpriseEngines
 import com.poweros.admin.architecture.AdminOfflineEngines
 import com.poweros.admin.architecture.AdminRepoSeedLoader
+import com.poweros.admin.architecture.ApplicationStatus
+import com.poweros.admin.architecture.ApprovalGateRecord
 import com.poweros.admin.architecture.AuditLogEntry
+import com.poweros.admin.architecture.CanaryApplication
+import com.poweros.admin.architecture.CanaryApplicationsDocument
+import com.poweros.admin.architecture.ChannelControlConfig
+import com.poweros.admin.architecture.ChannelLifecycleState
+import com.poweros.admin.architecture.ChannelStatesDocument
 import com.poweros.admin.architecture.DeviceProfile
+import com.poweros.admin.architecture.EnterpriseRole
+import com.poweros.admin.architecture.GovernanceDocument
+import com.poweros.admin.architecture.OrgWorkspace
 import com.poweros.admin.architecture.QueryItemV2
 import com.poweros.admin.architecture.QueryStatusV2
+import com.poweros.admin.architecture.ReleaseTrain
 import com.poweros.admin.architecture.RolloutPolicyRules
+import com.poweros.admin.architecture.WorkspacesDocument
 import com.poweros.admin.ui.AdminAmbientBackground
 import com.poweros.admin.ui.AdminAnnounceTab
+import com.poweros.admin.ui.AdminChannelOpsPanel
 import com.poweros.admin.ui.AdminDevToolsTab
 import com.poweros.admin.ui.AdminDevicesTab
+import com.poweros.admin.ui.AdminEnterpriseOpsPanel
 import com.poweros.admin.ui.AdminPoliciesTab
 import com.poweros.admin.ui.AdminQueriesTab
 import com.poweros.admin.ui.AdminReleaseStudioTab
@@ -147,6 +162,112 @@ fun AdminScreen(
     }
     var auditTrail by remember { mutableStateOf<List<AuditLogEntry>>(emptyList()) }
 
+    // v4.0 Enterprise persisted state (channel lifecycle, Canary apps, workspaces, roles, trains, approval gates)
+    var channelConfigs by remember {
+        val raw = prefs.getString("key_channel_states_v4_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson<List<ChannelControlConfig>>(raw, object : TypeToken<List<ChannelControlConfig>>() {}.type) else null
+        }.getOrNull()
+        mutableStateOf(parsed?.takeIf { it.isNotEmpty() } ?: ChannelStatesDocument.defaultChannels())
+    }
+    var canaryApps by remember {
+        val raw = prefs.getString("key_canary_apps_v4_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson<List<CanaryApplication>>(raw, object : TypeToken<List<CanaryApplication>>() {}.type) else null
+        }.getOrNull()
+        mutableStateOf(parsed ?: emptyList())
+    }
+    var selectedCohortAppIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var workspaces by remember {
+        val raw = prefs.getString("key_workspaces_v4_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson<List<OrgWorkspace>>(raw, object : TypeToken<List<OrgWorkspace>>() {}.type) else null
+        }.getOrNull()
+        mutableStateOf(parsed?.takeIf { it.isNotEmpty() } ?: listOf(OrgWorkspace()))
+    }
+    var activeWorkspaceId by remember {
+        mutableStateOf(prefs.getString("key_active_workspace_v4", "default").orEmpty().ifBlank { "default" })
+    }
+    var activeEnterpriseRole by remember {
+        val saved = prefs.getString("key_enterprise_role_v4", EnterpriseRole.HEAD_OF_RELEASE.name)
+        mutableStateOf(EnterpriseRole.entries.firstOrNull { it.name == saved } ?: EnterpriseRole.HEAD_OF_RELEASE)
+    }
+    var releaseTrains by remember {
+        val raw = prefs.getString("key_release_trains_v4_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson<List<ReleaseTrain>>(raw, object : TypeToken<List<ReleaseTrain>>() {}.type) else null
+        }.getOrNull()
+        mutableStateOf(parsed ?: emptyList())
+    }
+    var approvalGates by remember {
+        val raw = prefs.getString("key_approval_gates_v4_json", "").orEmpty()
+        val parsed = runCatching {
+            if (raw.isNotBlank()) gson.fromJson<List<ApprovalGateRecord>>(raw, object : TypeToken<List<ApprovalGateRecord>>() {}.type) else null
+        }.getOrNull()
+        mutableStateOf(parsed ?: emptyList())
+    }
+
+    fun persistChannels(updated: List<ChannelControlConfig>) {
+        channelConfigs = updated
+        runCatching { prefs.edit().putString("key_channel_states_v4_json", gson.toJson(updated)).apply() }
+    }
+
+    fun persistCanaryApps(updated: List<CanaryApplication>) {
+        canaryApps = updated
+        runCatching { prefs.edit().putString("key_canary_apps_v4_json", gson.toJson(updated)).apply() }
+    }
+
+    fun persistWorkspaces(updated: List<OrgWorkspace>) {
+        workspaces = updated
+        runCatching { prefs.edit().putString("key_workspaces_v4_json", gson.toJson(updated)).apply() }
+    }
+
+    fun persistTrains(updated: List<ReleaseTrain>) {
+        releaseTrains = updated
+        runCatching { prefs.edit().putString("key_release_trains_v4_json", gson.toJson(updated)).apply() }
+    }
+
+    fun persistGates(updated: List<ApprovalGateRecord>) {
+        approvalGates = updated
+        runCatching { prefs.edit().putString("key_approval_gates_v4_json", gson.toJson(updated)).apply() }
+    }
+
+    fun logAudit(action: String, target: String, detail: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        auditTrail = listOf(AuditLogEntry(ts, activeEnterpriseRole.shortLabel, action, target, detail)) + auditTrail
+    }
+
+    fun broadcastChannelState(cfg: ChannelControlConfig) {
+        runCatching {
+            val intent = Intent("com.example.updater.ACTION_CHANNEL_STATE").apply {
+                setPackage("com.example")
+                putExtra("extra_channel_id", cfg.channelId)
+                putExtra("extra_display_name", cfg.displayName)
+                putExtra("extra_lifecycle_state", cfg.lifecycleState)
+                putExtra("extra_stop_enrollments", cfg.stopNewEnrollments)
+                putExtra("extra_pause_downloads", cfg.pauseNewDownloads)
+                putExtra("extra_archive_retired", cfg.archiveRetired)
+                putExtra("extra_require_gate", cfg.requireApplicationGate)
+                putExtra("extra_shutdown_notice", cfg.shutdownNotice)
+            }
+            context.sendBroadcast(intent)
+        }
+    }
+
+    fun broadcastCanaryDecision(app: CanaryApplication) {
+        runCatching {
+            val intent = Intent("com.example.updater.ACTION_CANARY_APP_UPDATE").apply {
+                setPackage("com.example")
+                putExtra("extra_app_id", app.applicationId)
+                putExtra("extra_status", app.status)
+                putExtra("extra_cohort_id", app.cohortId)
+                putExtra("extra_release_id", app.linkedReleaseId)
+                putExtra("extra_review_note", app.reviewNote)
+            }
+            context.sendBroadcast(intent)
+        }
+    }
+
     fun persistDevices(updated: List<DeviceProfile>) {
         devices = updated
         runCatching { prefs.edit().putString("key_devices_v3_json", gson.toJson(updated)).apply() }
@@ -164,46 +285,73 @@ fun AdminScreen(
 
     val latestQueries by rememberUpdatedState(queriesV2)
     val latestReleases by rememberUpdatedState(modularReleases)
+    val latestCanaryApps by rememberUpdatedState(canaryApps)
+    val latestWorkspaceId by rememberUpdatedState(activeWorkspaceId)
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action != "com.poweros.admin.ACTION_SUPPORT_QUERY") return
-                val id = intent.getStringExtra("extra_id").orEmpty().trim().take(64)
-                val title = intent.getStringExtra("extra_title").orEmpty().trim().take(200)
-                if (id.isBlank() || title.isBlank()) return
-                val region = intent.getStringExtra("extra_region").orEmpty().trim().take(64)
-                val subRegion = intent.getStringExtra("extra_sub_region").orEmpty().trim().take(64)
-                val incoming = QueryItemV2(
-                    queryId = id,
-                    title = title,
-                    details = intent.getStringExtra("extra_details").orEmpty().trim().take(2000),
-                    deviceId = intent.getStringExtra("extra_device_id").orEmpty().trim().take(120),
-                    variantId = intent.getStringExtra("extra_variant_id").orEmpty().trim().take(120),
-                    regionPath = listOf(region, subRegion).filter { it.isNotBlank() },
-                    regionTag = region,
-                    subRegionTag = subRegion,
-                    regionalRom = intent.getStringExtra("extra_regional_rom").orEmpty().trim().take(120),
-                    branchTag = intent.getStringExtra("extra_branch").orEmpty().trim().take(120),
-                    buildString = intent.getStringExtra("extra_device_build").orEmpty().trim().take(120),
-                    channel = intent.getStringExtra("extra_channel").orEmpty().trim().take(64),
-                    status = QueryStatusV2.NEW.key,
-                    createdAt = intent.getStringExtra("extra_date").orEmpty().trim().take(64)
-                )
-                val tri = AdminOfflineEngines.triageQuery(incoming, latestReleases)
-                persistQueries(
-                    listOf(
-                        incoming.copy(
-                            severity = tri.predictedSeverity,
-                            assignedTeam = tri.suggestedTeam,
-                            tags = tri.suggestedTags,
-                            linkedReleaseId = tri.matchedReleaseId
+                when (intent?.action) {
+                    "com.poweros.admin.ACTION_SUPPORT_QUERY" -> {
+                        val id = intent.getStringExtra("extra_id").orEmpty().trim().take(64)
+                        val title = AdminEnterpriseEngines.scrubPii(intent.getStringExtra("extra_title").orEmpty().trim().take(200))
+                        if (id.isBlank() || title.isBlank()) return
+                        val region = intent.getStringExtra("extra_region").orEmpty().trim().take(64)
+                        val subRegion = intent.getStringExtra("extra_sub_region").orEmpty().trim().take(64)
+                        val incoming = QueryItemV2(
+                            queryId = id,
+                            title = title,
+                            details = AdminEnterpriseEngines.scrubPii(intent.getStringExtra("extra_details").orEmpty().trim().take(2000)),
+                            deviceId = intent.getStringExtra("extra_device_id").orEmpty().trim().take(120),
+                            variantId = intent.getStringExtra("extra_variant_id").orEmpty().trim().take(120),
+                            regionPath = listOf(region, subRegion).filter { it.isNotBlank() },
+                            regionTag = region,
+                            subRegionTag = subRegion,
+                            regionalRom = intent.getStringExtra("extra_regional_rom").orEmpty().trim().take(120),
+                            branchTag = intent.getStringExtra("extra_branch").orEmpty().trim().take(120),
+                            buildString = intent.getStringExtra("extra_device_build").orEmpty().trim().take(120),
+                            channel = intent.getStringExtra("extra_channel").orEmpty().trim().take(64),
+                            status = QueryStatusV2.NEW.key,
+                            createdAt = intent.getStringExtra("extra_date").orEmpty().trim().take(64)
                         )
-                    ) + latestQueries.filterNot { it.queryId == id }
-                )
+                        val tri = AdminOfflineEngines.triageQuery(incoming, latestReleases)
+                        persistQueries(
+                            listOf(
+                                incoming.copy(
+                                    severity = tri.predictedSeverity,
+                                    assignedTeam = tri.suggestedTeam,
+                                    tags = tri.suggestedTags,
+                                    linkedReleaseId = tri.matchedReleaseId
+                                )
+                            ) + latestQueries.filterNot { it.queryId == id }
+                        )
+                    }
+                    "com.poweros.admin.ACTION_CANARY_APPLICATION" -> {
+                        val appId = intent.getStringExtra("extra_app_id").orEmpty().trim().take(64)
+                        if (appId.isBlank()) return
+                        val notes = AdminEnterpriseEngines.scrubPii(intent.getStringExtra("extra_notes").orEmpty().trim().take(1000))
+                        val app = CanaryApplication(
+                            applicationId = appId,
+                            workspaceId = latestWorkspaceId,
+                            applicantHandle = AdminEnterpriseEngines.scrubPii(intent.getStringExtra("extra_handle").orEmpty().trim().take(64)),
+                            deviceId = intent.getStringExtra("extra_device_id").orEmpty().trim().take(120),
+                            variantId = intent.getStringExtra("extra_variant_id").orEmpty().trim().take(120),
+                            branchTag = intent.getStringExtra("extra_branch").orEmpty().trim().take(120),
+                            buildString = intent.getStringExtra("extra_build").orEmpty().trim().take(120),
+                            answers = if (notes.isNotBlank()) mapOf("Submission" to notes) else emptyMap(),
+                            agreementAccepted = intent.getBooleanExtra("extra_agreement", false),
+                            status = ApplicationStatus.PENDING.key,
+                            createdAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+                        )
+                        persistCanaryApps(listOf(app) + latestCanaryApps.filterNot { it.applicationId == appId })
+                    }
+                }
             }
         }
-        val filter = IntentFilter("com.poweros.admin.ACTION_SUPPORT_QUERY")
+        val filter = IntentFilter().apply {
+            addAction("com.poweros.admin.ACTION_SUPPORT_QUERY")
+            addAction("com.poweros.admin.ACTION_CANARY_APPLICATION")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         } else {
@@ -397,6 +545,36 @@ fun AdminScreen(
                                     onPublished = { success ->
                                         if (success.updatedManifestJson.isNotBlank()) rawJson = success.updatedManifestJson
                                         loadManifest()
+                                    },
+                                    channelOpsSlot = {
+                                        AdminChannelOpsPanel(
+                                            channelConfigs = channelConfigs,
+                                            applications = canaryApps,
+                                            queries = queriesV2,
+                                            selectedCohortAppIds = selectedCohortAppIds,
+                                            activeEnterpriseRole = activeEnterpriseRole,
+                                            onUpdateChannel = { updated ->
+                                                persistChannels(channelConfigs.map { if (it.channelId == updated.channelId) updated else it })
+                                                logAudit("CHANNEL_STATE", updated.channelId, "${updated.lifecycleState} (gate=${updated.requireApplicationGate})")
+                                            },
+                                            onUpdateApplication = { updatedApp ->
+                                                persistCanaryApps(canaryApps.map { if (it.applicationId == updatedApp.applicationId) updatedApp else it })
+                                                broadcastCanaryDecision(updatedApp)
+                                                logAudit("CANARY_APP", updatedApp.applicationId, updatedApp.status)
+                                            },
+                                            onToggleSelectCohortApp = { appId ->
+                                                selectedCohortAppIds = if (appId in selectedCohortAppIds) selectedCohortAppIds - appId else selectedCohortAppIds + appId
+                                            },
+                                            onBindCohortToRelease = { appIds ->
+                                                val bound = canaryApps.map {
+                                                    if (it.applicationId in appIds) it.copy(linkedReleaseId = "canary-cohort-bound") else it
+                                                }
+                                                persistCanaryApps(bound)
+                                                bound.filter { it.applicationId in appIds }.forEach { broadcastCanaryDecision(it) }
+                                                logAudit("COHORT_BIND", "canary", "Bound ${appIds.size} approved applicants")
+                                            },
+                                            onBroadcastChannelState = { cfg -> broadcastChannelState(cfg) }
+                                        )
                                     }
                                 )
                                 AdminDestination.DEVICES -> AdminDevicesTab(
@@ -404,15 +582,7 @@ fun AdminScreen(
                                     configurableChannels = policy.configurableChannels,
                                     onSaveDevice = { dev ->
                                         persistDevices(devices.filterNot { it.deviceId == dev.deviceId } + dev)
-                                        auditTrail = listOf(
-                                            AuditLogEntry(
-                                                SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()),
-                                                activeRole.label,
-                                                "DEVICE_SAVE",
-                                                "devices/${dev.brand}/${dev.modelSlug}.json",
-                                                "Saved ${dev.displayName}"
-                                            )
-                                        ) + auditTrail
+                                        logAudit("DEVICE_SAVE", "devices/${dev.brand}/${dev.modelSlug}.json", "Saved ${dev.displayName}")
                                     },
                                     onToggleArchive = { id ->
                                         persistDevices(devices.map { if (it.deviceId == id) it.copy(isArchived = !it.isArchived) else it })
@@ -422,15 +592,7 @@ fun AdminScreen(
                                     policy = policy,
                                     onSavePolicy = { updated ->
                                         persistPolicy(updated)
-                                        auditTrail = listOf(
-                                            AuditLogEntry(
-                                                SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()),
-                                                activeRole.label,
-                                                "POLICY_SAVE",
-                                                "policies/rollout-rules.json",
-                                                "${updated.scopedPolicies.size} scoped rules"
-                                            )
-                                        ) + auditTrail
+                                        logAudit("POLICY_SAVE", "policies/rollout-rules.json", "${updated.scopedPolicies.size} scoped rules")
                                     }
                                 )
                                 AdminDestination.QUERIES -> AdminQueriesTab(
@@ -466,6 +628,64 @@ fun AdminScreen(
                                     onManifestUpdated = { updated, newRaw ->
                                         manifest = updated
                                         rawJson = newRaw
+                                    },
+                                    enterpriseOpsSlot = {
+                                        AdminEnterpriseOpsPanel(
+                                            workspaces = workspaces,
+                                            activeWorkspaceId = activeWorkspaceId,
+                                            activeEnterpriseRole = activeEnterpriseRole,
+                                            channelConfigs = channelConfigs,
+                                            releaseTrains = releaseTrains,
+                                            approvalGates = approvalGates,
+                                            onSelectWorkspace = { ws ->
+                                                activeWorkspaceId = ws.workspaceId
+                                                repo = ws.repoFull
+                                                branch = ws.branch
+                                                prefs.edit().putString("key_active_workspace_v4", ws.workspaceId).apply()
+                                                logAudit("WORKSPACE_SWITCH", ws.workspaceId, ws.repoFull)
+                                            },
+                                            onCreateWorkspace = { ws ->
+                                                persistWorkspaces(workspaces.filterNot { it.workspaceId == ws.workspaceId } + ws)
+                                                logAudit("WORKSPACE_CREATE", ws.workspaceId, ws.displayName)
+                                            },
+                                            onSelectEnterpriseRole = { r ->
+                                                activeEnterpriseRole = r
+                                                prefs.edit().putString("key_enterprise_role_v4", r.name).apply()
+                                            },
+                                            onAddTrain = { tr ->
+                                                persistTrains(releaseTrains + tr)
+                                                logAudit("TRAIN_ADD", tr.trainId, tr.name)
+                                            },
+                                            onSaveGate = { gate ->
+                                                persistGates(approvalGates.filterNot { it.releaseId == gate.releaseId } + gate)
+                                                logAudit("GATE_UPDATE", gate.releaseId, gate.finalDecision)
+                                            },
+                                            onEmergencyStopTheLine = {
+                                                val halted = channelConfigs.map { cfg ->
+                                                    if (cfg.channelId.equals("beta", true) || cfg.channelId.equals("canary", true)) {
+                                                        val c = cfg.copy(
+                                                            lifecycleState = ChannelLifecycleState.PAUSE.key,
+                                                            pauseNewDownloads = true,
+                                                            stopNewEnrollments = true,
+                                                            shutdownNotice = "Temporarily paused by Stop-the-Line safety hold."
+                                                        )
+                                                        broadcastChannelState(c)
+                                                        c
+                                                    } else cfg
+                                                }
+                                                persistChannels(halted)
+                                                logAudit("STOP_THE_LINE", "beta,canary", "Emergency safety pause activated")
+                                            },
+                                            onBuildExportPayload = { fileName ->
+                                                val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+                                                when (fileName) {
+                                                    "channel-states.json" -> gson.toJson(ChannelStatesDocument(updatedAt = now, workspaceId = activeWorkspaceId, channels = channelConfigs))
+                                                    "canary-applications.json" -> gson.toJson(CanaryApplicationsDocument(updatedAt = now, workspaceId = activeWorkspaceId, applications = canaryApps))
+                                                    "workspaces.json" -> gson.toJson(WorkspacesDocument(updatedAt = now, workspaces = workspaces))
+                                                    else -> gson.toJson(GovernanceDocument(updatedAt = now, workspaceId = activeWorkspaceId, releaseTrains = releaseTrains, approvalGates = approvalGates))
+                                                }
+                                            }
+                                        )
                                     }
                                 )
                             }
