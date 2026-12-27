@@ -1,0 +1,8 @@
+{
+  "name": "Power OS Updater",
+  "description": "Power OS OTA Updater v2.1.0-BETA minimal foundation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"],
+  "version": "2.1.0-BETA",
+  "versionCode": 210
+}
